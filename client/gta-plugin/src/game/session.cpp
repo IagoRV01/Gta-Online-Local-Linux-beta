@@ -483,6 +483,10 @@ void RestoreAfterDeath() {
 static Spot g_jobRespawn{};
 static unsigned long long g_jobRespawnUntil = 0;
 static int g_respawns = 0;
+static Spot g_home{};
+static bool g_haveHome = false, g_homeInside = false;
+static unsigned long long g_homeFadeUntil = 0;
+static int g_lastRespawnKind = 0;   // 0 a hospital, 1 a job's point, 2 the chosen spawn location   // a respawn at home with Gori taking us inside: black until then
 void JobRespawnSet(float x, float y, float z, float h, int validMs) {
     g_jobRespawn = {x, y, z, h};
     g_jobRespawnUntil = validMs > 0 ? GetTickCount64() + (unsigned)validMs : 0;
@@ -498,7 +502,9 @@ void RespawnYou() {
         if (d < bestD) { bestD = d; best = &h; }
     }
     bool job = g_jobRespawnUntil && GetTickCount64() < g_jobRespawnUntil;   // a job's own respawn point (Gori's deathmatch, survival)
+    bool home = !job && g_haveHome;   // the spawn location the player chose (GTA Online's), else the nearest hospital
     if (job) best = &g_jobRespawn;
+    else if (home) best = &g_home;
     gta::FadeOut(800);
     N(N_NETWORK_RESURRECT_LOCAL_PLAYER, best->x, best->y, best->z, best->h, 0, 0, 0, 0, 0);
     gta::Wait(100);
@@ -515,12 +521,14 @@ void RespawnYou() {
     appearance::ApplyState(me, fresh);   // weapons as of the last save
     gta::Teleport({best->x, best->y, best->z}, best->h);
     gta::Wait(300);
-    gta::FadeIn(800);
+    if (home && g_homeInside) g_homeFadeUntil = GetTickCount64() + 12000;   // Gori takes us inside and fades in
+    else gta::FadeIn(800);
     RestoreAfterDeath();
     g_hudRestoreUntil = GetTickCount64() + 8000;   // the story script may still be mid-way: keep restoring briefly
     g_finishRestartUntil = GetTickCount64() + 1500 + 8000;
+    g_lastRespawnKind = job ? 1 : home ? 2 : 0;
     ++g_respawns;
-    LOGI("session", Who(), "respawned at %s %.0f %.0f (ped %d)", job ? "the job's point" : "hospital", best->x, best->y, me);
+    LOGI("session", Who(), "respawned at %s %.0f %.0f (ped %d)", job ? "the job's point" : home ? "the chosen spawn location" : "hospital", best->x, best->y, me);
     SaveNow("respawn");
 }
 
@@ -625,6 +633,10 @@ void YouFrame() {
     SuppressStoryRestart();
     KeepStoryRespawnStopped();
     online_ui::PauseKey();
+    if (g_homeFadeUntil && (GetTickCount64() >= g_homeFadeUntil || !NB(N<int>(N_IS_SCREEN_FADED_OUT)))) {   // Gori did not take us in: show the street
+        if (NB(N<int>(N_IS_SCREEN_FADED_OUT))) { LOGW("session", Who(), "respawn at home: nobody took us inside, fading in at the door"); gta::FadeIn(800); }
+        g_homeFadeUntil = 0;
+    }
     if (g_hudRestoreUntil && GetTickCount64() < g_hudRestoreUntil && !gta::Dead(gta::PlayerPed())) RestoreAfterDeath();
     else if (g_hudRestoreUntil && GetTickCount64() >= g_hudRestoreUntil) g_hudRestoreUntil = 0;
     int me = gta::PlayerPed();
@@ -815,6 +827,15 @@ void MainMenu() {
 }  // namespace
 
 void SetRespawnPoint(float x, float y, float z, float h, int validMs) { JobRespawnSet(x, y, z, h, validMs); }
+int LastRespawnKind() { return g_lastRespawnKind; }
+void SetHomeRespawn(float x, float y, float z, float h, bool inside) {
+    bool have = x != 0.f || y != 0.f;
+    if (have != g_haveHome || (have && (std::fabs(g_home.x - x) > 1.f || std::fabs(g_home.y - y) > 1.f || inside != g_homeInside)))
+        LOGI("session", Who(), have ? "spawn location: %.0f %.0f %.0f%s" : "spawn location: none (hospital)", x, y, z, inside ? " (inside)" : "");
+    g_haveHome = have;
+    g_home = {x, y, z, h};
+    g_homeInside = inside;
+}
 int RespawnCount() { return g_respawns; }
 
 // ---------------------------------------------------------------- public

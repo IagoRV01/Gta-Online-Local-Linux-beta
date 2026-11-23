@@ -141,6 +141,17 @@ static bool Dead(int e) { return NB(N<int>(N_IS_ENTITY_DEAD, e, 0)); }
 static bool InAnyVehicle() { return NB(N<int>(N_IS_PED_IN_ANY_VEHICLE, Me(), 0)); }
 static int MyVehicle() { return InAnyVehicle() ? N<int>(N_GET_VEHICLE_PED_IS_IN, Me(), 0) : 0; }
 static bool JustPressed(int control) { return NB(N<int>(N_IS_CONTROL_JUST_PRESSED, 0, control)); }
+static bool UsingPad() { return !NB(N<int>(N_IS_USING_KEYBOARD_AND_MOUSE, 2)); }
+// the lift's second choice, the garage: INPUT_CONTEXT_SECONDARY (Q, D-pad left). It was CELLPHONE_RIGHT, which on a pad
+// is D-pad right like INPUT_CONTEXT (the street), so a pad could never reach the garage (2026-11-23)
+static const int GARAGE_KEY = 52;
+// at the lift / front door: Q is also cover (it pressed you against the door and the garage never came, 2026-11-23), so no
+// cover there, and the press is read even while the game holds the control
+static bool GarageKeyPressed() {
+    N(N_DISABLE_CONTROL_ACTION, 0, 44, 1);
+    return NB(N<int>(N_IS_CONTROL_JUST_PRESSED, 0, GARAGE_KEY)) || NB(N<int>(N_IS_DISABLED_CONTROL_JUST_PRESSED, 0, GARAGE_KEY));
+}
+static const char *GARAGE_HELP = "~n~Press ~INPUT_CONTEXT_SECONDARY~ to go to the garage.";
 
 static void Notify(const std::string &text) {
     N(N_BEGIN_TEXT_COMMAND_THEFEED_POST, "STRING");
@@ -744,6 +755,8 @@ struct LocalOnlineApi {
     int (*getRaceStandings)(char *, int) = nullptr;
     void (*setRespawnPoint)(float, float, float, float, int) = nullptr;   // API v11: a job's respawn point, YOU's respawns so far
     int (*respawnCount)() = nullptr;
+    void (*setHomeRespawn)(float, float, float, float, int) = nullptr;
+    int (*lastRespawnKind)() = nullptr;                                 // API v17: 0 a hospital, 1 a job's point, 2 the spawn location   // API v17: where a freemode death respawns you (inside = 1: we put you in)
     unsigned (*lastVehicleAttacker)(int) = nullptr;   // API v14: the player whose weapons last damaged the vehicle you drive
     int (*apiVersion)() = nullptr;                    // (v15: RaceProgress finish -1 = only watching a scored event)
     int (*getPlayerPed)(unsigned) = nullptr;   // API v12: another player's puppet ped, the puppets held still for a cutscene
@@ -795,6 +808,8 @@ static LocalOnlineApi &LO() {
             if (!api.jobOpenKind || !api.raceProgress || !api.getRaceStandings) api.jobOpenKind = nullptr;
             api.setRespawnPoint = (void (*)(float, float, float, float, int))GetProcAddress(h, "LocalOnline_SetRespawnPoint");
             api.respawnCount = (int (*)())GetProcAddress(h, "LocalOnline_RespawnCount");
+            api.setHomeRespawn = (void (*)(float, float, float, float, int))GetProcAddress(h, "LocalOnline_SetHomeRespawn");
+            api.lastRespawnKind = (int (*)())GetProcAddress(h, "LocalOnline_LastRespawnKind");
             if (!api.setRespawnPoint || !api.respawnCount) api.setRespawnPoint = nullptr, api.respawnCount = nullptr;
             api.lastVehicleAttacker = (unsigned (*)(int))GetProcAddress(h, "LocalOnline_LastVehicleAttacker");
             api.apiVersion = (int (*)())GetProcAddress(h, "LocalOnline_ApiVersion");
@@ -945,11 +960,14 @@ static void Teleport(float x, float y, float z, float heading) {
     if (!sky) { N(N_DO_SCREEN_FADE_OUT, 500); Wait(600); }
     N(N_SET_ENTITY_COORDS, mover, x, y, z + 50.f, 0, 0, 0, 0);
     N(N_REQUEST_COLLISION_AT_COORD, x, y, z);
+    // the ground right under the point first: a door's own height (2026-11-23: leaving the casino the probe from 50 m up
+    // found the canopy over its doors and put you on the roof); from above only when there is nothing near the point
     float gz = z;
     for (int i = 0; i < 40; ++i) {
         Wait(50);
-        float out = 0.f;
-        if (NB(N<int>(N_GET_GROUND_Z_FOR_3D_COORD, x, y, z + 50.f, &out, 0, 0))) { gz = out; break; }
+        float low = 0.f, high = 0.f;
+        if (NB(N<int>(N_GET_GROUND_Z_FOR_3D_COORD, x, y, z + 2.5f, &low, 0, 0)) && std::fabs(low - z) < 4.f) { gz = low; break; }
+        if (NB(N<int>(N_GET_GROUND_Z_FOR_3D_COORD, x, y, z + 50.f, &high, 0, 0))) { gz = high; break; }   // collision is in: nothing near the point
     }
     N(N_SET_ENTITY_COORDS, mover, x, y, gz + 0.5f, 0, 0, 0, 0);
     N(N_SET_ENTITY_HEADING, mover, heading);
@@ -1636,9 +1654,12 @@ static void CutsceneGarageWalkOut(int pi) {
     SceneEnd(true);
 }
 
+static bool g_noWalkIn = false;   // a respawn at home: straight inside, no walk-in scene
 static void EnterProperty(int i) {
     const InteriorDef *d0 = PropInterior(i);
     if (!d0) return;
+    bool noWalk = g_noWalkIn;
+    g_noWalkIn = false;
     std::string ipls, sets;
     InteriorDef cd = CustomisedInterior(i, *d0, ipls, sets, g_unsets);
     if (!std::strcmp(d0->id, "datacenter")) {
@@ -1679,14 +1700,14 @@ static void EnterProperty(int i) {
         }
     }
     const InteriorDef *d = &cd;
-    CutsceneWalkIn(i);
+    if (!noWalk) CutsceneWalkIn(i);
     if (!TeleportInside(*d)) {   // never leave the player in the air: back to the front door
         Log("interior %s: no interior or floor at %.1f %.1f %.1f, back outside", d->id, d->x, d->y, d->z);
         GoToProperty(i);
         return;
     }
     g_inside = i;
-    if (onlineSpot) {   // walking in from the front door
+    if (onlineSpot && !noWalk) {   // walking in from the front door
         Vec3 cp; float ch, pitch;
         float h = cd.h;
         (void)cp; (void)ch; (void)pitch;
@@ -1805,19 +1826,22 @@ static void OnlineBuildingsTick(Vec3 mp, bool onFoot) {
             bool inside = false;
             if (!onFoot && garageDoor)   // GTA Online: driving into the garage entrance area
                 inside = NB(N<int>(N_IS_ENTITY_IN_ANGLED_AREA, MyVehicle(), e.ax, e.ay, e.az, e.bx, e.by, e.bz, e.w, 0, 1, 0)) || d < 3.5f;
-            else if (onFoot) inside = std::hypot(mp.x - e.mx, mp.y - e.my) < 1.1f && std::fabs(mp.z - e.mz) < 2.2f;   // the ped stands ~1 m above the marker
+            else if (onFoot) inside = std::hypot(mp.x - e.mx, mp.y - e.my) < 1.4f && std::fabs(mp.z - e.mz) < 2.5f;   // the ped stands ~1 m above the marker (1.1 m missed now and then)
             if (!inside) continue;
             // several owned units in this building: left/right picks one (GTA Online asks with a menu)
             std::vector<int> pick;
             for (int i : units) if (garageDoor ? GarageSlots(i) > 0 : (PropInterior(i) != nullptr)) pick.push_back(i);
             if (pick.empty()) { if (!garageDoor || onFoot) for (int i : units) if (GarageSlots(i) > 0) pick.push_back(i); }
             if (pick.empty()) continue;
+            bool pad = UsingPad();   // on a pad the arrows are the D-pad, whose right is also INPUT_CONTEXT: LB / RB there
+            int prevKey = pad ? 205 : 174, nextKey = pad ? 206 : 175;
             if ((int)pick.size() > 1) {
-                if (JustPressed(174)) g_unitChoice = (g_unitChoice + (int)pick.size() - 1) % (int)pick.size();
-                if (JustPressed(175)) g_unitChoice = (g_unitChoice + 1) % (int)pick.size();
+                if (JustPressed(prevKey)) g_unitChoice = (g_unitChoice + (int)pick.size() - 1) % (int)pick.size();
+                if (JustPressed(nextKey)) g_unitChoice = (g_unitChoice + 1) % (int)pick.size();
             }
             int i = pick[g_unitChoice % pick.size()];
-            std::string more = pick.size() > 1 ? "~n~~INPUT_CELLPHONE_LEFT~ ~INPUT_CELLPHONE_RIGHT~ other properties here (" + std::to_string(g_unitChoice % pick.size() + 1) + "/" + std::to_string(pick.size()) + ")" : "";
+            std::string more = pick.size() > 1 ? std::string(pad ? "~n~~INPUT_FRONTEND_LB~ ~INPUT_FRONTEND_RB~" : "~n~~INPUT_CELLPHONE_LEFT~ ~INPUT_CELLPHONE_RIGHT~") +
+                                                     " other properties here (" + std::to_string(g_unitChoice % pick.size() + 1) + "/" + std::to_string(pick.size()) + ")" : "";
             bool garageOnly = PROPS[i].type == T_GARAGE || !PropInterior(i);
             if (!onFoot) {
                 Help(std::string("Press ~INPUT_CONTEXT~ to park in the garage of ~b~") + PROPS[i].name + "~s~." + more);
@@ -1839,8 +1863,43 @@ static bool DataTerminalTick(int pi, const Vec3 &mp, bool onFoot);
 static void NaptResolveTick(Vec3 mp);
 static void AptActsFrame();
 static bool AptActsTick(Vec3 mp, bool onFoot);
+static bool AptActBusy();   // an apartment activity is under way (AptActs.inc)
+// Where a death in freemode respawns you (GTA Online's spawn location): the property you chose, inside it when it is a
+// home with an interior. Told to LocalOnline every few seconds (it respawns you there instead of at a hospital); when the
+// respawn count moves and we stand at that door, we take you in (the screen still black from the respawn).
+static int g_homeRespawns = -1, g_homeSentProp = -2;
+static unsigned g_homeSentAt = 0, g_homePendingUntil = 0;   // a respawn at home to take inside (until then)
+static void HomeRespawnTick() {
+    if (!LO().setHomeRespawn || !LO().respawnCount) return;
+    int i = FindProp(g_spawnProp);
+    bool inside = i >= 0 && PropInterior(i) && PROPS[i].type != T_VILLA && PROPS[i].type != T_KOSATKA;
+    if (i >= 0 && (PROPS[i].type == T_KOSATKA)) i = -1;
+    int rc = LO().respawnCount();
+    // a respawn at home: straight in from wherever the game's death restart has put us for the moment (it moves YOU to a
+    // hospital right after, and LocalOnline moves YOU back: 2026-11-23 the door check came in between and saw a hospital)
+    if (g_homeRespawns >= 0 && rc != g_homeRespawns) {
+        bool home = LO().lastRespawnKind ? LO().lastRespawnKind() == 2 : (i >= 0 && Dist(Pos(Me()), PropExt(i)) < 40.f);
+        if (home && inside) g_homePendingUntil = (unsigned)Now() + 20000;
+    }
+    g_homeRespawns = rc;
+    if (g_homePendingUntil && (unsigned)Now() < g_homePendingUntil && i >= 0 && inside && !Dead(Me())) {
+        g_homePendingUntil = 0;
+        g_inside = -1;
+        Log("respawn: into %s", PROPS[i].name);
+        g_noWalkIn = true;
+        EnterProperty(i);
+        return;
+    }
+    if (g_homePendingUntil && (unsigned)Now() >= g_homePendingUntil) g_homePendingUntil = 0;
+    if ((unsigned)Now() - g_homeSentAt < 3000 && g_homeSentProp == i) return;
+    g_homeSentAt = (unsigned)Now(); g_homeSentProp = i;
+    if (i < 0) { LO().setHomeRespawn(0.f, 0.f, 0.f, 0.f, 0); return; }
+    Vec3 e = PropExt(i);
+    LO().setHomeRespawn(e.x, e.y, e.z, 0.f, inside ? 1 : 0);
+}
 static void PropertiesTick() {
     int me = Me(); Vec3 mp = Pos(me);
+    HomeRespawnTick();
     NaptResolveTick(mp);
     AptActsFrame();
     bool onFoot = !InAnyVehicle();
@@ -1848,26 +1907,28 @@ static void PropertiesTick() {
         const InteriorDef *d = PropInterior(g_inside);
         Vec3 ex = V3(d->x, d->y, d->z);
         if (Dist(mp, ex) > 250.f) { g_inside = -1; return; }   // left by fast travel, death...
-        if (AptActsTick(mp, onFoot)) return;                     // the apartment's activities (AptActs.inc)
         Vec3 da; float dh;
-        if (OnlinePoint(g_inside, 1, da, dh)) {   // GTA Online: walk to the front door to leave
-            if (onFoot && !g_menuOpen && InOnlineExitArea(g_inside, me)) {
-                bool gar = GarageSlots(g_inside) > 0;
-                Help(std::string("Press ~INPUT_CONTEXT~ to exit to the street.") + (gar ? "~n~Press ~INPUT_CELLPHONE_RIGHT~ to go to the garage." : ""));
-                if (JustPressed(51)) { ExitProperty(); return; }
-                if (gar && JustPressed(175)) { int pi = g_inside; g_inside = -1; EnterGarage(pi, 0); return; }
-            }
+        bool onlineDoor = OnlinePoint(g_inside, 1, da, dh);
+        // the front door first: an activity spot near it (a sofa, the TV...) used to take its prompt, and E did nothing at
+        // the door now and then (2026-11-23)
+        if (onlineDoor && onFoot && !g_menuOpen && !AptActBusy() && InOnlineExitArea(g_inside, me)) {
+            bool gar = GarageSlots(g_inside) > 0;
+            Help(std::string("Press ~INPUT_CONTEXT~ to exit to the street.") + (gar ? GARAGE_HELP : ""));
+            if (JustPressed(51)) { ExitProperty(); return; }
+            if (gar && GarageKeyPressed()) { int pi = g_inside; g_inside = -1; EnterGarage(pi, 0); return; }
             return;
         }
+        if (AptActsTick(mp, onFoot)) return;                     // the apartment's activities (AptActs.inc)
+        if (onlineDoor) return;   // GTA Online: walk to the front door to leave
         if (!std::strcmp(PROPS[g_inside].interior, "office_mhc") && SecuroServTick(g_inside, mp, onFoot)) return;
         if (PROPS[g_inside].type == T_DATACENTER && DataTerminalTick(g_inside, mp, onFoot)) return;
         float de = Dist(mp, ex);
         if (de < 30.f) Marker(ex, 240, 200, 80);
         if (de < 1.5f && onFoot && !g_menuOpen) {
             bool gar = GarageSlots(g_inside) > 0;   // the lift: down to the street or to the garage
-            Help(std::string("Press ~INPUT_CONTEXT~ to leave.") + (gar ? "~n~Press ~INPUT_CELLPHONE_RIGHT~ to go to the garage." : ""));
+            Help(std::string("Press ~INPUT_CONTEXT~ to leave.") + (gar ? GARAGE_HELP : ""));
             if (JustPressed(51)) ExitProperty();
-            else if (gar && JustPressed(175)) { int pi = g_inside; g_inside = -1; EnterGarage(pi, 0); }
+            else if (gar && GarageKeyPressed()) { int pi = g_inside; g_inside = -1; EnterGarage(pi, 0); }
         }
         return;
     }
@@ -5888,6 +5949,7 @@ static void CommandTick() {
             for (int i = 0; i < NPROPS && pi < 0; ++i) if (PROPS[i].type == t) pi = i;
             if (pi >= 0) { if (t == T_SALVAGE) SalvageRobbery(pi); else if (t == T_BAIL) BountyTarget(pi); else SabotageJob(pi); }
         }
+        else if (a[0] == "spawnprop") { int i = FindProp(rest); if (i >= 0 && Owns(PROPS[i].name)) { g_spawnProp = PROPS[i].name; g_homeSentProp = -2; Save(); RefreshPropertyBlips(); } Log("spawnprop %s -> %d", rest.c_str(), i); }   // spawnprop <name>: the spawn location (test)
         else if (a[0] == "buyprop") { int i = FindProp(rest); if (i >= 0 && !Owns(PROPS[i].name)) { g_props.push_back(PROPS[i].name); Save(); RefreshPropertyBlips(); } Log("buyprop %s -> %d", rest.c_str(), i); }
         else if (a[0] == "props") { for (int i = 0; i < NPROPS; ++i) if (PROPS[i].ob >= 0) { const OBuilding &b = *BldAt(PROPS[i].ob); Log("prop %d %s type %d ob %d (id %d) walk %.2f %.2f %.2f cars %d int %s", i, PROPS[i].name, PROPS[i].type, PROPS[i].ob, b.id, b.e[0].mx, b.e[0].my, b.e[0].mz, GarageSlots(i), PROPS[i].interior); } }
         else if (a[0] == "door") {   // stand in the exit area at the front door of the current GTA Online interior

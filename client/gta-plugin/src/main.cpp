@@ -131,7 +131,11 @@ extern "C" __declspec(dllexport) void LocalOnline_RaceProgress(int checkpoints, 
     jobs::RaceProgress((uint16_t)(checkpoints < 0 ? 0 : checkpoints), finishMs == -1 ? proto::kJobWatching : finishMs > 0 ? (uint32_t)finishMs : 0);
 }
 extern "C" __declspec(dllexport) int LocalOnline_GetRaceStandings(char *buf, int cap) { return CopyOut(jobs::StandingsText(), buf, cap); }
-extern "C" __declspec(dllexport) int LocalOnline_ApiVersion() { return 16; }
+extern "C" __declspec(dllexport) int LocalOnline_ApiVersion() { return 17; }
+// API v17: Gori's spawn location: a freemode death respawns YOU there, not at a hospital (x = y = 0: none). inside = 1:
+// the caller takes the player into that home right after (the screen stays black until it fades in, 12 s at most).
+extern "C" __declspec(dllexport) int LocalOnline_LastRespawnKind() { return session::LastRespawnKind(); }   // v17: 0 hospital, 1 job, 2 spawn location
+extern "C" __declspec(dllexport) void LocalOnline_SetHomeRespawn(float x, float y, float z, float h, int inside) { session::SetHomeRespawn(x, y, z, h, inside != 0); }
 // API v16: the shared NPCs (protocol v16). PopMode: 0 our own world, 1 our game owns the job's NPCs for its crew (the host),
 // 2 the host's game owns them and we draw them (a member: spawn no enemies of your own). PopHostiles: the host's hostile
 // mission NPCs alive here. PopKills: how many of the host's mission NPCs our player killed (a counter). PopShown: one of

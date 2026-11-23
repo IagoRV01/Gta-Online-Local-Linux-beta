@@ -48,5 +48,9 @@ bool HandleCommand(const std::string &line);   // remote test commands; false if
 // nearest hospital, if it comes within validMs. RespawnCount goes up each time YOU has respawned (weapons and all).
 void SetRespawnPoint(float x, float y, float z, float h, int validMs);
 int RespawnCount();
+// API v17: where a freemode death respawns YOU instead of the nearest hospital (Gori's spawn location; x = y = 0 clears it).
+// inside: Gori takes the player into that home right after, so the screen stays black until it does (at most 12 s).
+void SetHomeRespawn(float x, float y, float z, float h, bool inside);
+int LastRespawnKind();   // the last respawn: 0 a hospital, 1 a job's point, 2 the chosen spawn location
 
 }  // namespace session

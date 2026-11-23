@@ -406,6 +406,7 @@ static void AptActsFrame() {
     if (g_act >= 0 && (g_inside < 0 || Dead(Me()))) ActEnd(false);
 }
 // inside one of our apartments (PropertiesTick): the prompts and the activity in progress; true = busy, no other prompt
+static bool AptActBusy() { return g_act >= 0; }
 static bool AptActsTick(Vec3 mp, bool onFoot) {
     const char *id = AptIdInside();
     if (!id) return false;
