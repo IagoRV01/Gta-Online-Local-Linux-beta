@@ -30,7 +30,11 @@ static class MapExport
         if (args[1] == "strings" && args.Length > 3) return Map3D.Strings(args[0], args[2], args[3]);
         if (args[1] == "mlosets") return Map3D.MloSets(args[0], args[2], args.Length > 3 ? args[3] : null);
         if (args[1] == "findfile") return Map3D.FindFile(args[0], args.Skip(2).ToArray());
+        if (args[1] == "hdcount") return Map3D.HdCount(args[0], args.Skip(2).ToArray());
         if (args[1] == "map3d") return Map3D.Export(args[0], args[2], args.Skip(3).ToArray());
+        if (args[1] == "peds3d") return Map3D.Peds(args[0], args[2], args.Skip(3).ToArray());   // peds3d <out dir> [scan]
+        if (args[1] == "colors") return Map3D.Colors(args[0], args[2], args.Length > 3);   // colors <out dir> [dump]
+        if (args[1] == "vehicles3d") return Map3D.Vehicles(args[0], args[2], args.Skip(3).ToArray());   // vehicles3d <out dir> [model...]
         Run(args[0], args[1]);
         return 0;
     }

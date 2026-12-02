@@ -170,6 +170,7 @@ private:
         std::string in, out;
         std::map<uint16_t, std::string> sent;   // last telemetry line per player: only changes are pushed
         std::string sentWorld, sentCameras;
+        std::map<uint16_t, std::string> sentLooks;   // the players' looks this connection has
     };
     bool AdminApiStart();
     void AdminApiPoll(long long now);

@@ -234,6 +234,57 @@ GTA clients ──ENet──► Game server ──local admin API (127.0.0.1 onl
   - `GodEyeMap <gta> strings <path part> <regex>` prints the text strings in the game files whose path contains that
     part (unpacked first), e.g. the effect names in `ptfx.rpf\core.ypt`.
   - Players: a pin, a heading arrow and a name, interpolated like the 2D map. Picking a player follows them.
+  - **Players as they are (2026-12-02).** Within 700 m of the camera a player is drawn as themselves:
+    - **In a vehicle:** the game's own model of it, with its paint. `GodEyeMap <gta> vehicles3d <out> [model...]`
+      writes `models/veh/<model hash>.bin/.tex` and `veh/index.json` (`Models.cs`, after CodeWalker's renderer):
+      - the body at the frag's default pose;
+      - doors, bonnet and the like at their frag transforms;
+      - a wheel on every wheel bone, the right ones turned round;
+      - paint batches are `paint1`/`paint2` (vehicle_paint 1/3/5... and 2/4/6...);
+      - lamps are `light`.
+      - All 944 vehicles (base, DLC, add-ons in `mods/`) take 867 MB.
+      - `GodEyeMap <gta> colors <out>` writes `models/colors.json`, the 161 paint colours of the base `carcols.ymt`.
+      - The server's telemetry now carries `veh.c1`/`c2` (colour indices) and `veh.q` (rotation), so slopes and rolls
+        show too. A vehicle another player drives is drawn by its driver only.
+    - **On foot:** their character with their clothes. `GodEyeMap <gta> peds3d <out>` writes every freemode piece
+      (`Peds.cs`):
+      - `ped/<m|f>_<component>_<drawable>.bin/.tex` for each piece, by the game's own drawable number;
+      - props as `ped/p<m|f>_<anchor>_<drawable>`;
+      - each piece's texture variations at 128 px;
+      - `ped/index.json` lists each piece's texture keys.
+      - The game numbers a component's drawables across its packs, but not in dlclist.xml order, and it leaves some
+        packs' male ymts out (the male lists are shorter than the files). So the export takes the game's numbering
+        from LocalOnline's `dumpclothes`: `peds3d <out> order=<clothes.json>`. Each slot's name hash is a shop item
+        (pack and local index, from the shop_ped_apparel metas); a slot without one continues the slot before it or
+        leads into the one after. The dump is kept as `godeye/data/models/clothes-order.json`; without `order=` the
+        dlclist order is used (wrong from the first DLC pack on).
+      - Pieces are skinned to the freemode skeleton and posed standing with the arms down: the files are in an A-pose
+        at -57°, turned to -78° about the shoulders.
+      - The face is the parent it takes most after (`shapeMix`), with that skin's texture.
+      - Hair is tinted with the character's hair colour, from the game's own 64-colour palette.
+      - 6,066 pieces, 1.05 GB; only 2 slots have no model.
+      - CodeWalker names a pack's first stored component `head_...` (it skips component index 0 when it sets the types),
+        so masks and hair-pack hair were missing until `ComponentParts` set the type itself.
+      - About 780 slots are 4-vertex placeholders in the game files themselves (mostly gen9-only tops and decals, a
+        single ~500-byte copy). They draw nothing, as in the game.
+      - `probe=<m|f>_<comp>_<slot>` prints a slot's file, its copies and its LOD meshes.
+      - `peds3d <out> scan [order=<json>] verify=<json>` compares our numbering with the game's own. `dumpclothes`
+        (a devcmd, in story mode) creates both freemode peds out of sight and writes each drawable's and prop's name
+        hash, plus the hair palette, to `LocalOnline-clothes.json` in the game folder. Checked 2026-12-02: with
+        `order=` every slot of both genders matches; without it most DLC slots were off.
+      - Redo the dump after a game update that adds clothes.
+    - The look comes from the server: `looks` in the admin telemetry carries each player's appearance JSON, only when it
+      changed. GodEye keeps only what the map draws: gender, head blend, hair, components and props, never the
+      character's name.
+    - The models are made from the player's own game files and are never published (`godeye/data/models`; on this PC
+      a junction to `D:\GTALocalOnline\GodEye\models`). The route `/data/models/...` needs a login on the public address,
+      like the map.
+  - **Sun shadows up close (2026-12-02):** within 900 m, by day, one 4096 shadow map covers the part of the map in view
+    (70 to 700 m across). It moves in steps of its own texels, so edges do not crawl. Everything casts and takes
+    shadows except glass, light panels and water.
+  - **The game's full-detail models (`hdcount`, 2026-12-02):** HD and ORPHANHD entities are 880,000 placements,
+    1,320 M vertices placed (136 M unique, up to 12 M in one 256 m cell downtown). Too much for a browser layer, so
+    the near tiles stay the closest detail.
 - **Verified 2026-10-23:**
   - Downtown up close shows real facades, round tree canopies, and no floating black panels or flat dark squares.
   - At 23:00 the windows light up across the city.

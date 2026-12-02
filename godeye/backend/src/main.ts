@@ -60,6 +60,7 @@ interface Config {
   admin: { host: string; port: number; secretFile: string };
   mapFile: string;
   map3dDir: string;
+  modelsDir: string;
   satDir: string;                  // the 2D satellite tiles (tools/godeye-sat), made like the 3D map from the game files
   logFile: string;
   usersFile: string;
@@ -77,6 +78,7 @@ const defaults: Config = {
   admin: { host: "127.0.0.1", port: 4500, secretFile: "D:/GTALocalOnline/data/admin.secret" },
   mapFile: "../data/map.json",
   map3dDir: "../data/map3d",
+  modelsDir: "../data/models",
   satDir: "../data/sat",
   logFile: "D:/GTALocalOnline/logs/godeye.log",
   usersFile: "users.json",
@@ -149,6 +151,19 @@ let world: World | null = null;
 let serverInfo: any = null;
 let cameras: any[] = [];   // the camera clients (Phase 12) and what each shows
 let cctv: any[] = [];      // the CCTV cameras they can show
+// each player's look (2026-12-02): only what the 3D map draws them with, never their character's name or id
+const looks = new Map<number, any>();
+function lookOf(a: any): any {
+  if (!a || typeof a !== "object") return null;
+  const blend = a.headBlend ?? {};
+  return {
+    female: a.model === "mp_f_freemode_01",
+    blend: { shapeMother: blend.shapeMother, shapeFather: blend.shapeFather, shapeMix: blend.shapeMix, skinMother: blend.skinMother, skinFather: blend.skinFather, skinMix: blend.skinMix },
+    hair: a.hair ?? {},
+    components: Array.isArray(a.components) ? a.components : [],
+    props: Array.isArray(a.props) ? a.props : [],
+  };
+}
 
 function enrich(p: any): any {
   const out: any = { ...p };
@@ -191,7 +206,7 @@ function broadcast(msg: object): void {
   for (const b of browsers) b.send(text);
 }
 function fullState(): object {
-  return { t: "full", online: admin.connected, server: serverInfo, world, players: [...players.values()], cameras, cctv, gameEvent: game?.publicEvent() ?? null };
+  return { t: "full", online: admin.connected, server: serverInfo, world, players: [...players.values()], looks: Object.fromEntries(looks), cameras, cctv, gameEvent: game?.publicEvent() ?? null };
 }
 
 const admin = new AdminLink(cfg.admin);
@@ -204,16 +219,24 @@ admin.on("up", (hello: any) => {
 admin.on("down", () => {
   log("WARN", "lost the game server; retrying");
   players.clear();
+  looks.clear();
   broadcast({ t: "full", online: false, server: serverInfo, world, players: [] });
 });
 admin.on("msg", (m: any) => {
   if (m.t !== "tel") return;
-  if (m.full) players.clear();
+  if (m.full) { players.clear(); looks.clear(); }
+  let newLooks: Record<string, any> | undefined;
+  for (const [id, a] of Object.entries(m.looks ?? {})) {
+    const l = lookOf(a);
+    if (!l) continue;
+    looks.set(Number(id), l);
+    (newLooks ??= {})[id] = l;
+  }
   if (m.world) world = m.world;
   if (m.cameras) cameras = withDrivers(m.cameras);
   const changed: any[] = [];
   for (const p of m.players ?? []) { const e = enrich(p); players.set(p.id, e); changed.push(e); }
-  for (const id of m.gone ?? []) players.delete(id);
+  for (const id of m.gone ?? []) { players.delete(id); looks.delete(id); }
   for (const b of game?.checkBounties((id) => players.get(id)?.deaths) ?? []) {   // Phase 14: the police got them
     const entry: AuditEntry = { at: new Date().toISOString(), user: b.user, role: "", action: "bounty", line: `bounty ${b.target} ${b.reward}`, ok: true };
     audit.push(entry); if (audit.length > 200) audit.shift();
@@ -221,7 +244,7 @@ admin.on("msg", (m: any) => {
     broadcast({ t: "event", entry });
   }
   if (m.full) broadcast(fullState());
-  else broadcast({ t: "tel", ms: m.ms, world: m.world, cameras: m.cameras ? cameras : undefined, players: changed, gone: m.gone ?? [] });
+  else broadcast({ t: "tel", ms: m.ms, world: m.world, cameras: m.cameras ? cameras : undefined, looks: newLooks, players: changed, gone: m.gone ?? [] });
 });
 admin.start();
 
@@ -574,6 +597,27 @@ const http = createServer((req: IncomingMessage, res: ServerResponse) => {
     else if (gz) headers["Content-Encoding"] = "gzip";
     res.writeHead(200, headers);
     const stream = createReadStream(br ? file + ".br" : file);
+    stream.on("error", () => res.destroy());
+    (gz ? stream.pipe(createGzip({ level: 1 })) : stream).pipe(res);
+    return;
+  }
+  // the players' vehicles and characters on the 3D map (tools/godeye-map vehicles3d / peds3d): the same rules as the map
+  const md = /^\/data\/models\/((?:veh|ped)\/(?:index\.json|[0-9a-f]{8,40}\.(?:bin|tex)|p?[mf]_\d{1,2}_\d{1,4}\.(?:bin|tex))|colors\.json)$/.exec(path);
+  if (md) {
+    if (isPublic(req) && settings.value.publicMap3d !== "open" && !sessions.get(req.headers["cookie"])) {
+      send(res, 401, "application/json", JSON.stringify({ error: "log in to see the 3D map" }));
+      return;
+    }
+    const file = join(rel(cfg.modelsDir ?? "../data/models"), md[1]);
+    if (!existsSync(file)) { send(res, 404, "text/plain", "not found\n"); return; }
+    const json = md[1].endsWith(".json");
+    const headers: Record<string, string> = { "Content-Type": json ? "application/json" : "application/octet-stream", ...SECURITY_HEADERS, Vary: "Accept-Encoding",
+      "Cache-Control": json ? "no-cache" : "max-age=86400" };
+    const local = !isPublic(req) && /^(::1|::ffff:127\.|127\.)/.test(req.socket.remoteAddress ?? "");
+    const gz = !local && /gzip/.test(String(req.headers["accept-encoding"] ?? ""));
+    if (gz) headers["Content-Encoding"] = "gzip";
+    res.writeHead(200, headers);
+    const stream = createReadStream(file);
     stream.on("error", () => res.destroy());
     (gz ? stream.pipe(createGzip({ level: 1 })) : stream).pipe(res);
     return;

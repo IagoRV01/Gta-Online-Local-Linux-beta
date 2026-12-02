@@ -425,6 +425,7 @@ $("list").addEventListener("pointerdown", (ev) => {
   listDirty = true;
 });
 
+const looks = new Map();   // each player's look (clothes, face) for the 3D map's characters (map3d.js)
 let worldNow = null;   // the game's clock, weather and blackout, for the 3D view's sky (map3d.js)
 function renderWorld(w) {
   worldNow = w || worldNow;
@@ -448,6 +449,8 @@ function connect() {
       setStatus(online ? "on" : "wait", online ? (m.server?.name ?? "game server") : "game server offline");
       players.clear();
       gadgets.clear();
+      looks.clear();
+      for (const [id, l] of Object.entries(m.looks || {})) looks.set(Number(id), l);
       for (const p of m.players) upsert(p, now);
       renderWorld(m.world);
       listDirty = false;
@@ -457,7 +460,9 @@ function connect() {
       if (typeof onGameEvent === "function") onGameEvent(m.gameEvent || null);
     } else if (m.t === "tel") {
       need2d = true;
+      for (const [id, l] of Object.entries(m.looks || {})) looks.set(Number(id), l);
       for (const p of m.players) upsert(p, now);
+      for (const id of m.gone) { looks.delete(id); }
       for (const id of m.gone) { players.delete(id); dropGadgets(id); if (selected === id) selected = follow = null; }
       if (m.world) renderWorld(m.world);
       if (m.cameras) cameraGadgets(m.cameras, now);

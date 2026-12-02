@@ -985,6 +985,46 @@ bool HandleCommand(const std::string &line) {
                       N<float>(N_GET_VEHICLE_BODY_HEALTH, veh), N<int>(N_GET_IS_VEHICLE_ENGINE_RUNNING, veh) ? 1 : 0, N<float>(N_GET_ENTITY_SPEED, veh));
         else LOGI("status", Who(), "pupveh %s: no vehicle", who.c_str());
     }
+    else if (v == "dumpclothes") {   // GodEye's characters (2026-12-02): the game's own clothes numbering and hair colours
+        // -> LocalOnline-clothes.json in the game folder: per freemode model, each component's and prop anchor's drawables
+        // as their shop item hashes (0 = none), which tools/godeye-map matches to the packs' shop_ped_apparel metas
+        std::string out = "{\"hair\":[";
+        for (int i = 0; i < 64; ++i) {
+            int r = 0, g = 0, b = 0;
+            N(N_GET_PED_HAIR_TINT_COLOR, i, &r, &g, &b);
+            char hb[16]; std::snprintf(hb, sizeof hb, "%s\"#%02x%02x%02x\"", i ? "," : "", r & 255, g & 255, b & 255);
+            out += hb;
+        }
+        out += "]";
+        gta::Vec3 at = gta::Pos(gta::PlayerPed());
+        for (const char *model : {"mp_m_freemode_01", "mp_f_freemode_01"}) {
+            uint32_t mh = gta::Joaat(model);
+            if (!gta::LoadModel(mh)) { LOGW("devcmd", Who(), "dumpclothes: %s did not load", model); continue; }
+            int ped = N<int>(N_CREATE_PED, 4, mh, at.x, at.y, at.z - 50.f, 0.f, 0, 0);
+            if (!ped) { LOGW("devcmd", Who(), "dumpclothes: no %s", model); continue; }
+            out += std::string(",\"") + model + "\":{\"comps\":[";
+            for (int c = 0; c < 12; ++c) {
+                int n = appearance::DrawableCount(ped, c);
+                out += c ? ",[" : "[";
+                for (int d = 0; d < n; ++d) out += (d ? "," : "") + std::to_string(N<uint32_t>(N_GET_HASH_NAME_FOR_COMPONENT, ped, c, d, 0));
+                out += "]";
+            }
+            out += "],\"props\":[";
+            for (int a = 0; a < 13; ++a) {
+                int n = appearance::PropCount(ped, a);
+                out += a ? ",[" : "[";
+                for (int d = 0; d < n; ++d) out += (d ? "," : "") + std::to_string(N<uint32_t>(N_GET_HASH_NAME_FOR_PROP, ped, a, d, 0));
+                out += "]";
+            }
+            out += "]}";
+            N(N_DELETE_PED, &ped);
+            gta::ReleaseModel(mh);
+        }
+        out += "}";
+        FILE *f = std::fopen("LocalOnline-clothes.json", "wb");
+        if (f) { std::fwrite(out.data(), 1, out.size(), f); std::fclose(f); }
+        LOGI("devcmd", Who(), "dumpclothes: %u bytes -> LocalOnline-clothes.json%s", (unsigned)out.size(), f ? "" : " (could not write)");
+    }
     else if (v == "netstatus") LOGI("status", Who(), "server: %s, char rev %u, remote players %d, wallet %lld, bank %lld (%d pending)", sync::StatusLine().c_str(), g_char.revision, remote::Count(), (long long)g_char.money, (long long)g_char.bank, economy::PendingCount());
     else if (online_ui::HandleCommand(v, in)) {}
     else if (v.rfind("bank.", 0) == 0) { if (g_mode != Mode::You || !bank::HandleCommand(v, in)) LOGW("devcmd", Who(), "bank command needs YOU / unknown"); }

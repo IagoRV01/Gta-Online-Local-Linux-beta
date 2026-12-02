@@ -91,7 +91,7 @@ std::string Server::WorldTelemetry() const {
 
 // One player, rounded so that standing still sends nothing: 0.1 m, 1 degree, 0.1 m/s.
 std::string Server::PlayerTelemetry(const Client &c) const {
-    char b[640];
+    char b[768];
     int n = std::snprintf(b, sizeof b, "{\"id\":%u,\"name\":\"%s\",\"rank\":%u,\"session\":%u,\"passive\":%s,\"activity\":%s,\"kills\":%d,\"deaths\":%d",
                           c.netId, Esc(c.name).c_str(), c.rank, c.session, (c.infoFlags & kInfoPassive) ? "true" : "false",
                           (c.infoFlags & kInfoActivity) ? "true" : "false", c.kills, c.deaths);
@@ -106,7 +106,9 @@ std::string Server::PlayerTelemetry(const Client &c) const {
                        s.pos.x, s.pos.y, s.pos.z, (int)std::lround(s.heading) % 360, spd, s.health, s.armour, s.wanted, s.weapon,
                        (s.flags & kFlagDead) ? "true" : "false", (unsigned)s.move);
     if (s.flags & kFlagInVehicle)
-        n += std::snprintf(b + n, sizeof b - n, ",\"veh\":{\"model\":%u,\"seat\":%d,\"driver\":%u}", s.veh.model, s.veh.seat, s.veh.driverNetId);
+        // its paint (the game's colour indices) and its rotation, so GodEye draws it as it is (2026-12-02)
+        n += std::snprintf(b + n, sizeof b - n, ",\"veh\":{\"model\":%u,\"seat\":%d,\"driver\":%u,\"c1\":%u,\"c2\":%u,\"q\":[%.2f,%.2f,%.2f,%.2f]}",
+                           s.veh.model, s.veh.seat, s.veh.driverNetId, s.veh.color1, s.veh.color2, s.veh.rot.x, s.veh.rot.y, s.veh.rot.z, s.veh.rot.w);
     else
         n += std::snprintf(b + n, sizeof b - n, ",\"veh\":null");
     return std::string(b) + GadgetsTelemetry(c) + "}";
@@ -132,7 +134,7 @@ std::string Server::GadgetsTelemetry(const Client &c) const {
 }
 
 void Server::AdminTelemetry(AdminConn &a, bool full) {
-    if (full) { a.sent.clear(); a.sentWorld.clear(); a.sentCameras.clear(); }
+    if (full) { a.sent.clear(); a.sentWorld.clear(); a.sentCameras.clear(); a.sentLooks.clear(); }
     std::string players, gone;
     std::map<uint16_t, std::string> now;
     for (auto &kv : clients_) {
@@ -145,14 +147,30 @@ void Server::AdminTelemetry(AdminConn &a, bool full) {
     }
     for (auto &kv : a.sent)
         if (!now.count(kv.first)) gone += (gone.empty() ? "" : ",") + std::to_string(kv.first);
+    // each player's look (their character's clothes and face), only when it changed: GodEye draws them as they are (2026-12-02)
+    std::string looks;
+    for (auto &kv : clients_) {
+        const Client &c = kv.second;
+        if (!c.authed || c.camera || c.appearanceJson.empty()) continue;
+        auto it = a.sentLooks.find(c.netId);
+        if (it != a.sentLooks.end() && it->second == c.appearanceJson) continue;
+        // json::Write lays it out over lines, and the admin API is one message per line: drop the layout
+        // (line breaks inside strings are escaped, so every raw one is layout)
+        std::string one;
+        for (char ch : c.appearanceJson) if (ch != '\n' && ch != '\r') one += ch;
+        looks += (looks.empty() ? "\"" : ",\"") + std::to_string(c.netId) + "\":" + one;
+        a.sentLooks[c.netId] = c.appearanceJson;
+    }
+    for (auto it = a.sentLooks.begin(); it != a.sentLooks.end();)
+        it = now.count(it->first) ? std::next(it) : a.sentLooks.erase(it);
     std::string world = WorldTelemetry(), cams = CamerasTelemetry();
     bool worldChanged = world != a.sentWorld, camsChanged = cams != a.sentCameras;
-    if (!full && players.empty() && gone.empty() && !worldChanged && !camsChanged) return;   // nothing changed: nothing sent
+    if (!full && players.empty() && gone.empty() && !worldChanged && !camsChanged && looks.empty()) return;   // nothing changed: nothing sent
     a.sent = std::move(now);
     a.sentWorld = world;
     a.sentCameras = cams;
     a.out += "{\"t\":\"tel\",\"ms\":" + std::to_string(NowMs()) + (full ? ",\"full\":true" : "") +
-             (worldChanged ? ",\"world\":" + world : "") + (camsChanged ? ",\"cameras\":" + cams : "") +
+             (worldChanged ? ",\"world\":" + world : "") + (camsChanged ? ",\"cameras\":" + cams : "") + (looks.empty() ? "" : ",\"looks\":{" + looks + "}") +
              ",\"players\":[" + players + "],\"gone\":[" + gone + "]}\n";
 }
 

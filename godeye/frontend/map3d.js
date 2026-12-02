@@ -5,6 +5,7 @@ import * as THREE from "./vendor/three/three.module.min.js";
 
 const BASE = "data/map3d/";
 let renderer, scene, camera, root, waterGroup, playerGroup, canvas, index = null, running = false;
+const sunDir = new THREE.Vector3(-0.45, -0.3, 0.84).normalize();   // towards the sun (updateSky)
 let hemi, sun, sky, skyCanvas, skyTex, seaMat, waterMat, maxAniso = 4;   // the light and sky follow the game's clock and weather
 const emitMats = new Set();         // window lights: brighter at night, off in a blackout
 const tiles = new Map();            // "x,y" -> {info, far, tree: {group, layer1: []} | null, near: group | null, loading}
@@ -110,6 +111,21 @@ function fillTexture(key, buf) {
 // A tile has three: far (with its far file), near (with its near file: the textures the far pack lacks) and big, the
 // larger files of everything the tile draws. Those take the place of the small ones when the camera is close, and only
 // where the GPU keeps them compressed: decoded, a city of them would not fit a phone's memory (nor its data plan).
+function fillPack(buf, big) {
+  const dv = new DataView(buf);
+  if (dv.getUint32(0, true) !== 0x31544547) throw new Error("not a GodEye texture pack");
+  const n = dv.getUint32(4, true);
+  let off = 8 + n * 8;
+  for (let i = 0; i < n; i++) {
+    const key = dv.getUint32(8 + i * 8, true).toString(16).padStart(8, "0"), len = dv.getUint32(12 + i * 8, true);
+    if (big ? !texBig.has(key) : !texFilled.has(key)) {
+      fillTexture(key, buf.slice(off, off + len));
+      if (big) texBig.add(key);
+    }
+    off += len;
+  }
+}
+
 async function loadPack(t, kind) {
   const flag = kind + "Tex";
   if (t[flag]) return;
@@ -117,18 +133,7 @@ async function loadPack(t, kind) {
   try {
     const r = await fetch(`${BASE}t_${t.info.x}_${t.info.y}.${kind}.tex${ver()}`);
     if (!r.ok) { t[flag] = r.status === 404 ? "none" : null; return; }   // not there: not asked for again
-    const buf = await r.arrayBuffer(), dv = new DataView(buf);
-    if (dv.getUint32(0, true) !== 0x31544547) throw new Error("not a GodEye texture pack");
-    const n = dv.getUint32(4, true);
-    let off = 8 + n * 8;
-    for (let i = 0; i < n; i++) {
-      const key = dv.getUint32(8 + i * 8, true).toString(16).padStart(8, "0"), len = dv.getUint32(12 + i * 8, true);
-      if (kind === "big" ? !texBig.has(key) : !texFilled.has(key)) {
-        fillTexture(key, buf.slice(off, off + len));
-        if (kind === "big") texBig.add(key);
-      }
-      off += len;
-    }
+    fillPack(await r.arrayBuffer(), kind === "big");
     t[flag] = "done";
   } catch (e) { console.warn("pack", t.info.x, t.info.y, kind, e); t[flag] = null; }
 }
@@ -143,11 +148,13 @@ function material(key, kind) {
   else if (kind === "emit") {   // light panels laid over the walls: their black adds nothing, their windows glow
     m = new THREE.MeshBasicMaterial({ color: 0xffe2b0, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0.1, side: THREE.DoubleSide });
     emitMats.add(m);
+  } else if (kind === "light") {   // a vehicle's lamps: their own colours, never shaded
+    m = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
   } else if (kind === "glass") {
     m = new THREE.MeshPhongMaterial({ color: 0x9fbccc, specular: 0x8899aa, shininess: 80, transparent: true, opacity: 0.45, depthWrite: false, side: THREE.DoubleSide });
   } else {
     m = new THREE.MeshLambertMaterial({ color: key ? 0xffffff : 0x9a9a92, side: THREE.DoubleSide });
-    if (kind === "cut" || kind === "tree" || kind === "decal") { m.alphaTest = 0.5; m.alphaToCoverage = true; }
+    if (kind === "cut" || kind === "tree" || kind === "decal" || kind === "hair") { m.alphaTest = 0.5; m.alphaToCoverage = true; }
     // decals pulled towards the camera by the slope factor only: three.js flips its sign for a reversed depth buffer,
     // not the units'
     if (kind === "decal") { m.polygonOffset = true; m.polygonOffsetFactor = -2; m.polygonOffsetUnits = 0; }
@@ -199,6 +206,10 @@ function parseTile(buf) {
     g.setIndex(new THREE.BufferAttribute(idx.slice(b.i0, b.i0 + b.in), 1));
     g.computeBoundingSphere();
     const mesh = new THREE.Mesh(g, material(b.tex, b.kind ?? (b.alpha ? "cut" : "")));
+    mesh.userData.kind = b.kind;
+    mesh.userData.tex = b.tex;
+    mesh.receiveShadow = b.kind !== "emit";
+    mesh.castShadow = !["glass", "emit", "water", "decal", "light"].includes(b.kind);
     if (b.kind === "emit" || b.kind === "glass") mesh.renderOrder = 2;   // after the walls they lie on
     mesh.matrixAutoUpdate = false;
     group.add(mesh);
@@ -281,6 +292,9 @@ function build() {
   renderer.toneMapping = THREE.NeutralToneMapping;   // keeps the colours; ACES washed the map out
   renderer.toneMappingExposure = 1.05;
   maxAniso = Math.min(16, renderer.capabilities.getMaxAnisotropy());
+  // sun shadows up close (placeShadows): one 4096 map over the part of the city in view
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   scene = new THREE.Scene();
   scene.background = new THREE.Color(0x9ec4e8);
   scene.fog = new THREE.Fog(0x9ec4e8, 6000, 16000);
@@ -290,7 +304,10 @@ function build() {
   scene.add(hemi);
   sun = new THREE.DirectionalLight(0xfff2dd, 1.8);
   sun.position.set(-3000, -2000, 5000);
-  scene.add(sun);
+  sun.shadow.mapSize.set(4096, 4096);
+  sun.shadow.camera.near = 1;
+  sun.shadow.camera.far = 6000;
+  scene.add(sun, sun.target);
   // the sky: a dome with a smooth gradient texture from the horizon to the zenith, following the camera
   const dome = new THREE.SphereGeometry(20000, 48, 24);
   dome.rotateX(Math.PI / 2);   // poles on z; the texture's v still runs from the bottom pole to the top one
@@ -391,8 +408,9 @@ function updateSky() {
   // the sun: rises in the east (+x) at six, sets in the west at six; a dim moon light at night
   const ang = ((h - 6) / 12) * Math.PI;
   const up = Math.sin(ang);
-  if (up > 0) sun.position.set(Math.cos(ang) * 5000, -2500, Math.max(400, up * 6000));
-  else sun.position.set(-2000, 1500, 5000);
+  if (up > 0) sunDir.set(Math.cos(ang) * 5000, -2500, Math.max(400, up * 6000)).normalize();
+  else sunDir.set(-2000, 1500, 5000).normalize();
+  sunUp = up;
   sun.intensity = mix(a[3], b[3]) * (1 - grey * 0.65);
   sun.color.set(up > 0 && up < 0.35 ? 0xffc890 : up > 0 ? 0xfff2dd : 0x9fb4ff);
   hemi.intensity = mix(a[4], b[4]) * (1 - grey * 0.25);
@@ -420,6 +438,129 @@ function label(text, color) {
   const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false, transparent: true }));
   s.renderOrder = 10;
   return s;
+}
+
+// ---------------------------------------------------------------- the players' own vehicles (tools/godeye-map vehicles3d)
+const MODELS = "data/models/";
+let vehIndex = null, palette = null;
+const vehModels = new Map();   // model hash (hex) -> {group, info} | "loading" | "none"
+fetch(MODELS + "veh/index.json", { cache: "no-cache" }).then((r) => (r.ok ? r.json() : {})).then((j) => { vehIndex = j; }).catch(() => { vehIndex = {}; });
+fetch(MODELS + "colors.json", { cache: "no-cache" }).then((r) => (r.ok ? r.json() : null)).then((j) => { palette = j; redraw(); }).catch(() => {});
+
+function vehModel(hash) {
+  const key = (hash >>> 0).toString(16).padStart(8, "0");
+  const have = vehModels.get(key);
+  if (have) return have === "loading" || have === "none" ? null : have;
+  if (!vehIndex || !vehIndex[key]) return null;
+  vehModels.set(key, "loading");
+  Promise.all([fetch(MODELS + "veh/" + key + ".bin"), fetch(MODELS + "veh/" + key + ".tex")]).then(async ([b, t]) => {
+    if (!b.ok) { vehModels.set(key, "none"); return; }
+    const parsed = parseTile(await b.arrayBuffer());
+    if (t.ok) fillPack(await t.arrayBuffer(), false);
+    vehModels.set(key, { group: parsed.group, info: vehIndex[key] });
+    redraw();
+  }).catch(() => vehModels.set(key, "none"));
+  return null;
+}
+
+// the game's paint colours (colors.json: index -> "#rrggbb", read from the game itself by LocalOnline's dumpcolors)
+function paintColor(i, fallback) { return (i != null && palette?.[i]) || fallback; }
+
+// a copy of the model for one player: its own paint materials
+function vehicleFor(model, c1, c2) {
+  const g = model.group.clone();
+  const p1 = paintColor(c1, "#8a8f96"), p2 = paintColor(c2, p1);
+  g.traverse((o) => {
+    if (!o.isMesh) return;
+    const kind = o.userData.kind;
+    if (kind === "paint1" || kind === "paint2") {
+      const m = o.material.clone();
+      m.color = new THREE.Color(kind === "paint2" ? p2 : p1);
+      o.material = m;
+    }
+  });
+  const holder = new THREE.Group();   // turned to the heading; the model inside keeps its own origin and scale
+  holder.add(g);
+  return holder;
+}
+
+// ---------------------------------------------------------------- the players' characters (tools/godeye-map peds3d)
+// Each piece of clothing is a file of its own (ped/<m|f>_<component>_<drawable>.bin, the game's own numbering), posed
+// standing; index.json gives each one's texture variations. A player's look comes from app.js (looks, by player id).
+let pedIndex = null;
+const pedParts = new Map();   // file name -> {group} | "loading" | "none"
+fetch(MODELS + "ped/index.json", { cache: "no-cache" }).then((r) => (r.ok ? r.json() : {})).then((j) => { pedIndex = j; redraw(); }).catch(() => { pedIndex = {}; });
+
+function pedPart(name) {
+  const have = pedParts.get(name);
+  if (have) return have === "loading" || have === "none" ? have : have;
+  pedParts.set(name, "loading");
+  Promise.all([fetch(MODELS + "ped/" + name + ".bin"), fetch(MODELS + "ped/" + name + ".tex")]).then(async ([b, t]) => {
+    if (!b.ok) { pedParts.set(name, "none"); return; }
+    const parsed = parseTile(await b.arrayBuffer());
+    if (t.ok) fillPack(await t.arrayBuffer(), false);
+    pedParts.set(name, { group: parsed.group });
+    redraw();
+  }).catch(() => pedParts.set(name, "none"));
+  return "loading";
+}
+
+// the hair colours of the character creator: the game's own tint palette (checked against GET_PED_HAIR_TINT_COLOR, dumpclothes)
+const HAIR = ["#1c1f21", "#272a2c", "#312e2c", "#35261c", "#4b321f", "#5c3b24", "#6d4c35", "#6b503b", "#765c45", "#7f684e",
+  "#99815d", "#a79369", "#af9c70", "#bba063", "#d6b97b", "#dac38e", "#9f7f59", "#845039", "#682b1f", "#61120c", "#640f0a",
+  "#7c140f", "#a02e19", "#b64b28", "#a2502f", "#aa4e2b", "#626262", "#808080", "#aaaaaa", "#c5c5c5", "#463955", "#5a3f6b",
+  "#763c76", "#ed74e3", "#eb4b93", "#f299bc", "#04959e", "#025f86", "#023974", "#3fa16a", "#217c61", "#185c55", "#b6c034",
+  "#70a90b", "#439d13", "#dcb857", "#e5b103", "#e69102", "#f28831", "#fb8057", "#e28b58", "#d1593c", "#ce3120", "#ad0903",
+  "#880302", "#1f1814", "#291f19", "#2e221b", "#37291e", "#2e2218", "#231b15", "#020202", "#706c66", "#9d7a50"];
+
+// the pieces a look is made of: [file name, texture keys, the variation worn]
+function lookPieces(look) {
+  if (!pedIndex || !look) return null;
+  const g = look.female ? "f" : "m", comps = pedIndex[g], props = pedIndex["p" + g];
+  if (!comps) return null;
+  const out = [];
+  for (let c = 0; c < 12; c++) {
+    let [d, t] = look.components?.[c] ?? [0, 0];
+    if (c === 0) {   // the face: the parent it takes most after, with the skin of the one it takes its skin from
+      const b = look.blend ?? {};
+      d = (b.shapeMix ?? 0.5) >= 0.5 ? b.shapeFather ?? 0 : b.shapeMother ?? 0;
+      const skin = (b.skinMix ?? 0.5) >= 0.5 ? b.skinFather ?? d : b.skinMother ?? d;
+      const keys = comps[0]?.[d], skinKeys = comps[0]?.[skin];
+      if (keys) out.push([`${g}_0_${d}`, keys, 0, skinKeys?.[0]]);
+      continue;
+    }
+    const keys = comps[c]?.[d];
+    if (keys) out.push([`${g}_${c}_${d}`, keys, t]);
+  }
+  for (const a of [0, 1, 2, 6, 7]) {
+    const [d, t] = look.props?.[a] ?? [-1, 0];
+    const keys = d >= 0 ? props?.[a]?.[d] : null;
+    if (keys) out.push([`p${g}_${a}_${d}`, keys, t]);
+  }
+  return out;
+}
+
+// a copy of a look, once every piece of it is loaded (null until then)
+function pedFor(look) {
+  const pieces = lookPieces(look);
+  if (!pieces?.length) return null;
+  const loaded = pieces.map(([name]) => pedPart(name));
+  if (loaded.some((x) => x === "loading")) return null;
+  const holder = new THREE.Group(), hair = new THREE.Color(HAIR[look.hair?.color ?? 0] ?? HAIR[0]);
+  pieces.forEach(([, keys, t, swap], i) => {
+    const part = loaded[i];
+    if (part === "none") return;
+    const g = part.group.clone();
+    const want = swap ?? keys[t] ?? keys[0];
+    g.traverse((o) => {
+      if (!o.isMesh) return;
+      const kind = o.userData.kind ?? "";
+      if (o.userData.tex && o.userData.tex === keys[0] && want && want !== keys[0]) o.material = material(want, kind);
+      if (kind === "hair") { o.material = o.material.clone(); o.material.color = hair; o.userData.own = true; }
+    });
+    holder.add(g);
+  });
+  return holder;
 }
 
 function updatePlayers(now) {
@@ -451,15 +592,54 @@ function updatePlayers(now) {
     const dist = camera.position.distanceTo(new THREE.Vector3(p.x, p.y, z));
     const k = Math.max(0.6, dist / 130);
     mk.group.position.set(p.x, p.y, z);
+    // up close, the player as they are: the vehicle they are in with its own paint (one another player drives is drawn
+    // by that one); from further away the arrow and the pin
+    const v = e.info.veh, near = dist < 700;
+    const drivenByOther = v && v.seat !== -1 && v.driver && v.driver !== id && players.get(v.driver)?.info.playing;
+    const vm = near && v && !drivenByOther ? vehModel(v.model) : null;
+    const vkey = vm ? `${v.model}|${v.c1 ?? -1}|${v.c2 ?? -1}|${palette ? 1 : 0}` : "";
+    if (mk.vkey !== vkey) {
+      if (mk.veh) {
+        mk.veh.removeFromParent();
+        mk.veh.traverse((o) => { if (o.isMesh && (o.userData.kind === "paint1" || o.userData.kind === "paint2")) o.material.dispose(); });
+        mk.veh = null;
+      }
+      if (vm) { mk.veh = vehicleFor(vm, v.c1, v.c2); mk.group.add(mk.veh); }
+      mk.vkey = vkey;
+    }
+    if (mk.veh) {   // the player sits about the vehicle's middle, a little over its floor: its origin, that much lower
+      if (Array.isArray(v.q) && v.q.length === 4 && Math.hypot(...v.q) > 0.5) mk.veh.quaternion.set(v.q[0], v.q[1], v.q[2], v.q[3]).normalize();   // as the game has it: slopes, rolls
+      else mk.veh.rotation.set(0, 0, p.h * Math.PI / 180);
+      mk.veh.position.set(0, 0, Math.min(0, -0.9 - vm.info.min[2]) );
+    }
+    // on foot (or a passenger whose vehicle is not drawn), up close: their character as they look
+    const look = near && !mk.veh ? looks?.get(id) : null;
+    const pkey = look && pedIndex ? JSON.stringify([look.female, look.blend, look.hair?.color, look.components, look.props]) : "";
+    if (mk.pkey !== pkey || (pkey && !mk.ped)) {
+      if (mk.ped) {
+        mk.ped.removeFromParent();
+        mk.ped.traverse((o) => { if (o.isMesh && o.userData.own) o.material.dispose(); });
+        mk.ped = null;
+      }
+      if (look) { mk.ped = pedFor(look); if (mk.ped) mk.group.add(mk.ped); }
+      mk.pkey = mk.ped ? pkey : "";
+    }
+    if (mk.ped) {   // the telemetry's z is the ped's root, as in the model
+      mk.ped.rotation.set(0, 0, p.h * Math.PI / 180);
+      mk.ped.position.set(0, 0, 0);
+    }
+    const model = !!mk.veh || !!mk.ped;
+    mk.arrow.visible = !model; mk.pin.visible = !model;
     mk.arrow.position.set(0, 0, 4 * k);
     mk.arrow.scale.setScalar(k * 1.4);
     mk.arrow.rotation.set(0, 0, p.h * Math.PI / 180);   // GTA heading: counter-clockwise from north
     mk.pin.scale.set(k, 4 * k, k);
     mk.pin.position.set(0, 0, 2 * k);
-    mk.label.position.set(0, 0, 9 * k);
-    mk.label.scale.set(16 * k, 4 * k, 1);
+    const kl = model ? Math.max(0.12, dist / 130) : k;   // over a model up close the name stays small, above its head
+    mk.label.position.set(0, 0, model ? (mk.ped ? 1.3 : Math.max(0, (mk.veh ? 1 : 0))) + Math.max(1.2, 3 * kl) : 9 * k);
+    mk.label.scale.set(16 * kl, 4 * kl, 1);
     mk.group.visible = true;
-    key += `${id}:${p.x.toFixed(1)},${p.y.toFixed(1)},${Math.round(p.h)},${k.toFixed(2)};`;
+    key += `${id}:${p.x.toFixed(1)},${p.y.toFixed(1)},${Math.round(p.h)},${k.toFixed(2)},${vkey},${v?.q ?? ""},${mk.ped ? 1 : 0};`;
   }
   for (const [id, mk] of markers) if (!seen.has(id)) { mk.group.removeFromParent(); markers.delete(id); }
   if (key !== playerKey) { playerKey = key; playersMoved = true; }
@@ -504,6 +684,30 @@ function updateGadgets(now) {
 let gadgetKey = "", chasing = false;
 
 // ---------------------------------------------------------------- camera
+// the sun's shadows: on when looking at the streets from up close (by day), a box round the point looked at
+let sunUp = 1, shadowKey = "";
+function placeShadows() {
+  const on = orbit.dist < 900 && sunUp > 0.05;
+  const half = Math.min(700, Math.max(70, orbit.dist * 1.3));
+  // the box moves in steps of its own texels, so the shadows' edges do not crawl as the camera moves
+  const step = (half * 2) / 4096;
+  const tx = Math.round(orbit.tx / step) * step, ty = Math.round(orbit.ty / step) * step, tz = Math.round(orbit.tz);
+  sun.target.position.set(tx, ty, tz);
+  sun.position.set(tx + sunDir.x * 3000, ty + sunDir.y * 3000, tz + sunDir.z * 3000);
+  sun.target.updateMatrixWorld();
+  const key = `${on}|${half.toFixed(0)}|${tx}|${ty}|${tz}|${sunDir.x.toFixed(3)}|${sunDir.z.toFixed(3)}`;
+  if (key === shadowKey) return;
+  shadowKey = key;
+  sun.castShadow = on;
+  const c = sun.shadow.camera;
+  c.left = -half; c.right = half; c.top = half; c.bottom = -half;
+  c.updateProjectionMatrix();
+  sun.shadow.bias = -0.0004;
+  sun.shadow.normalBias = half / 700;   // about a texel and a half: no acne on walls, no gap under feet
+  sun.shadow.needsUpdate = true;
+  redraw();
+}
+
 function placeCamera() {
   const cp = Math.cos(orbit.pitch), sp = Math.sin(orbit.pitch);
   camera.position.set(orbit.tx - Math.sin(orbit.yaw) * cp * orbit.dist, orbit.ty - Math.cos(orbit.yaw) * cp * orbit.dist, orbit.tz + sp * orbit.dist);
@@ -571,6 +775,7 @@ function frame(now) {
     }
   }
   placeCamera();
+  placeShadows();
   sky.position.copy(camera.position);
   updateSky();
   updatePlayers(now);
@@ -627,4 +832,4 @@ export function stats() {
 }
 
 // for debugging from the console: the scene, the water and the tiles
-export function debug() { return { THREE, scene, waterGroup, tiles, camera }; }
+export function debug() { return { THREE, scene, waterGroup, tiles, camera, markers, pedParts, pedIndex, vehModels, lookPieces, pedFor }; }
