@@ -300,9 +300,28 @@ GTA clients ──ENet──► Game server ──local admin API (127.0.0.1 onl
     memory.
   - The map data lives on D: (`godeye/data/map3d` is a junction to `D:\GTALocalOnline\GodEye\map3d`); the old
     exports are in `D:\GTALocalOnline\GodEye\old-maps`.
-  - **The game's full-detail models (`hdcount`, 2026-12-02):** HD and ORPHANHD entities are 880,000 placements,
-    1,320 M vertices placed (136 M unique, up to 12 M in one 256 m cell downtown). Too much for a browser layer, so
-    the near tiles stay the closest detail.
+  - **The game's full-detail models up close (2026-12-03):** the whole HD layer (880,000 placements, 1,320 M
+    vertices) is too much for a browser, but one 256 m cell is not: `hdcell <cx,cy>...` measured about 2 M triangles,
+    30-40 MB of geometry and 30-65 MB of textures at 1024 px in the densest cells, most of the vertices in the props.
+    - `map3dhd <map3d dir> [minr=3] [box=x0,y0,x1,y1] [tex=1024] <packs/overlay>` writes `hd/c_<cx>_<cy>.bin` (GEM1
+      with the sky occlusion, plus a Brotli copy), `hd/tex/<key>.bc1` (each texture once, at up to 1024 px) and
+      `hd/index.json`.
+    - A cell holds every HD and ORPHANHD model whose placed box touches it, so each cell stands alone. Left out:
+      models with a bounding radius under 3 m (benches, bins, small props), vegetation (the LOD trees stay), and what
+      the main export leaves out (sunk or hidden by our mods; triangles over our rebuilt sites). Our own models (the
+      Mile High Club block, the islands) go in whatever their size: inside a cell the tiles holding them give way too.
+    - The browser loads up to 4 cells round the point looked at with the camera under 380 m (each cell's textures
+      first, so it swaps in whole) and drops them past 480 m or 320 m away. Inside a loaded cell the LOD tiles drop
+      their fragments (shared uniform `hdRects`; not their trees, not the players' vehicles and characters, which have
+      their own materials), and a cell's models are drawn only inside its own square: the two meet at the cell's edge.
+      HD textures are counted per cell and disposed with the last cell using them.
+    - Downtown (16 cells): 120 MB (45 MB Brotli), 5 M triangles, 1,021 textures (122 MB).
+    - The main island (`box=-4500,-4500,4600,8500`, 2026-12-03): 286,085 models in 1,414 cells, 12.5 GB (5.3 GB
+      Brotli), 652 M triangles, 15,413 textures (1.6 GB); 60 minutes. It lives on D: with the rest of map3d.
+  - **Fixed 2026-12-03:** tree cards whose texture the export did not find drew as grey boxes over the trees (now
+    skipped); the backdrop under the sea sat 6 m below the sea plane and fought it for the depth buffer from far away
+    (stripes over the sea; now 200 m down); vehicles' and characters' texture packs had stopped loading with the
+    1024 px change (`fillPack(..., false)`).
 - **Verified 2026-10-23:**
   - Downtown up close shows real facades, round tree canopies, and no floating black panels or flat dark squares.
   - At 23:00 the windows light up across the city.

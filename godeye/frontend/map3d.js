@@ -76,6 +76,15 @@ function texture(key) {
 // u16 0, then BC1 blocks, each level after the other. With its levels and a GPU that takes S3TC it goes up as it is;
 // otherwise the level of at most 256 px is decoded here and the GPU makes the smaller ones.
 function fillTexture(key, buf) {
+  const t = makeTexture(buf);
+  const old = texCache.get(key);
+  texCache.set(key, t);
+  texFilled.add(key);
+  for (const m of texUsers.get(key) ?? []) m.map = t;
+  old?.dispose();
+  redraw();
+}
+function makeTexture(buf) {
   const dv = new DataView(buf);
   const w = dv.getUint16(0, true), h = dv.getUint16(2, true), alpha = dv.getUint8(4), levels = dv.getUint8(5) || 1;
   const sizes = [];
@@ -100,12 +109,7 @@ function fillTexture(key, buf) {
   t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = maxAniso;
   t.needsUpdate = true;
-  const old = texCache.get(key);
-  texCache.set(key, t);
-  texFilled.add(key);
-  for (const m of texUsers.get(key) ?? []) m.map = t;
-  old?.dispose();
-  redraw();
+  return t;
 }
 
 // a tile's texture pack: "GET1", u32 count, (u32 key, u32 length) per texture, then the BC1 files back to back.
@@ -171,21 +175,28 @@ async function dropHuge(t) {
 
 // how a batch is drawn comes from its shader family (tools/godeye-map): solid, cut-out, decal, tree, glass, light
 // panel or water. Older exports only say alpha or not.
-function material(key, kind) {
-  const k = key + "|" + kind;
-  let m = materials.get(k);
+function material(key, kind, scope = "map") {
+  const hd = typeof scope === "object" ? scope : null;
+  const cache = hd ? hd.materials : materials;
+  const k = key + "|" + kind + (scope === "model" ? "|model" : "");
+  let m = cache.get(k);
   if (m) return m;
+  // where the clip applies: the map's LOD models give way inside the HD cells (not their trees: the cells leave out
+  // the vegetation), an HD cell draws only inside its own square, the players' models are never cut
+  const clip = hd ? "hd" : scope === "model" || kind === "tree" || kind === "water" || key === "@water" ? null : "lod";
   if (key === "@water" || kind === "water") m = waterMat;   // the game's own water surfaces (rivers, ponds, pools)
   else if (kind === "emit") {   // light panels laid over the walls: their black adds nothing, their windows glow
     m = new THREE.MeshBasicMaterial({ color: 0xffe2b0, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0.1, side: THREE.DoubleSide });
     emitMats.add(m);
+    withClip(m, clip, hd);
   } else if (kind === "light") {   // a vehicle's lamps: their own colours, never shaded
     m = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
   } else if (kind === "glass") {
     m = new THREE.MeshPhongMaterial({ color: 0x9fbccc, specular: 0x8899aa, shininess: 80, transparent: true, opacity: 0.45, depthWrite: false, side: THREE.DoubleSide });
+    withClip(m, clip, hd);
   } else {
     m = new THREE.MeshLambertMaterial({ color: key ? 0xffffff : 0x9a9a92, side: THREE.DoubleSide });
-    withSkyOcclusion(m);
+    withSkyOcclusion(m, clip, hd);
     // shadows from the back faces only: with both sides in the shadow map every surface shaded itself and almost all
     // the ground came out in shadow (2026-12-03; the mean brightness of a sunny Little Seoul went from 22 to 45 of 255)
     m.shadowSide = THREE.BackSide;
@@ -194,11 +205,12 @@ function material(key, kind) {
     // not the units'
     if (kind === "decal") { m.polygonOffset = true; m.polygonOffsetFactor = -2; m.polygonOffsetUnits = 0; }
   }
-  if (key && key !== "@water" && kind !== "water") {
+  if (hd) { if (key && key !== "@water" && kind !== "water") m.map = hd.tex.get(key) ?? null; }
+  else if (key && key !== "@water" && kind !== "water") {
     m.map = texture(key);
     (texUsers.get(key) ?? texUsers.set(key, new Set()).get(key)).add(m);
   }
-  materials.set(k, m);
+  cache.set(k, m);
   return m;
 }
 
@@ -207,7 +219,7 @@ function material(key, kind) {
 // here it scales the ambient (sky) light only, so street canyons, corners and the foot of walls darken while sunlit
 // faces stay as they are. AO_MIN keeps fully occluded spots from going black (they still get light bounced around).
 const AO_MIN = 0.28;
-function withSkyOcclusion(m) {
+function withSkyOcclusion(m, clip = null, hd = null) {
   m.onBeforeCompile = (sh) => {
     sh.vertexShader = sh.vertexShader
       .replace("#include <common>", "#include <common>\nattribute float ao;\nvarying float vSkyAo;")
@@ -215,12 +227,132 @@ function withSkyOcclusion(m) {
     sh.fragmentShader = sh.fragmentShader
       .replace("#include <common>", "#include <common>\nvarying float vSkyAo;")
       .replace("#include <aomap_fragment>", `#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= mix(${AO_MIN.toFixed(2)}, 1.0, vSkyAo);`);
+    clipShader(sh, clip, hd);
   };
-  m.customProgramCacheKey = () => "skyao";
+  m.customProgramCacheKey = () => "skyao|" + (clip ?? "");
+}
+
+// ---- the closest look: the game's full-detail models in 256 m cells (tools/godeye-map map3dhd, data/map3d/hd)
+// Inside a loaded cell the LOD tiles give way (their fragments are dropped), and the cell's own models are drawn only
+// inside its square: the two meet exactly at the cell's edge, whatever spans it.
+const HD_MAX = 4;
+const hdUniforms = { hdRects: { value: Array.from({ length: HD_MAX }, () => new THREE.Vector4()) }, hdCount: { value: 0 } };
+function clipShader(sh, clip, hd) {
+  if (!clip) return;
+  sh.vertexShader = sh.vertexShader
+    .replace("#include <common>", "#include <common>\nvarying vec2 vHdW;")
+    .replace("#include <project_vertex>", "#include <project_vertex>\nvHdW = (modelMatrix * vec4(transformed, 1.0)).xy;");
+  if (clip === "lod") {
+    sh.uniforms.hdRects = hdUniforms.hdRects;
+    sh.uniforms.hdCount = hdUniforms.hdCount;
+    sh.fragmentShader = sh.fragmentShader
+      .replace("#include <common>", `#include <common>\nvarying vec2 vHdW;\nuniform vec4 hdRects[${HD_MAX}];\nuniform int hdCount;`)
+      .replace("void main() {", `void main() {\n  for (int i = 0; i < ${HD_MAX}; i++) { if (i >= hdCount) break; vec4 r = hdRects[i]; if (vHdW.x >= r.x && vHdW.x < r.z && vHdW.y >= r.y && vHdW.y < r.w) discard; }`);
+  } else {
+    sh.uniforms.hdOwn = { value: hd.rect };
+    sh.fragmentShader = sh.fragmentShader
+      .replace("#include <common>", "#include <common>\nvarying vec2 vHdW;\nuniform vec4 hdOwn;")
+      .replace("void main() {", "void main() {\n  if (vHdW.x < hdOwn.x || vHdW.x >= hdOwn.z || vHdW.y < hdOwn.y || vHdW.y >= hdOwn.w) discard;");
+  }
+}
+let hdIndex = null;              // "x,y" -> cell info, from hd/index.json (none: no HD layer exported)
+const hdCells = new Map();         // "x,y" -> {info, rect, group, materials, tex, keys, state: "loading" | "ready"}
+const hdTexShared = new Map();     // tex key -> {t, refs}: an HD texture, shared by the cells that use it
+// the cells right round the point looked at, with the camera low: up to HD_MAX, the nearest first
+function hdStream() {
+  if (!hdIndex) return;
+  const cx = orbit.tx, cy = orbit.ty, size = hdIndex.cell;
+  const want = [];
+  if (orbit.dist < 380) {
+    const r = 170, x0 = Math.floor((cx - r) / size), x1 = Math.floor((cx + r) / size), y0 = Math.floor((cy - r) / size), y1 = Math.floor((cy + r) / size);
+    for (let x = x0; x <= x1; x++)
+      for (let y = y0; y <= y1; y++) {
+        const info = hdIndex.cells.get(x + "," + y);
+        if (!info) continue;
+        const ex = Math.max(0, x * size - cx, cx - (x + 1) * size), ey = Math.max(0, y * size - cy, cy - (y + 1) * size);
+        want.push([Math.hypot(ex, ey), x + "," + y, info]);
+      }
+    want.sort((a, b) => a[0] - b[0]);
+    want.length = Math.min(want.length, HD_MAX);
+  }
+  const keep = new Set(want.map((w) => w[1]));
+  // leaving: only past a margin (no flicker at a cell's edge), or for a nearer one when all slots are taken
+  for (const [k, c] of hdCells) {
+    const ex = Math.max(0, c.rect.x - cx, cx - c.rect.z), ey = Math.max(0, c.rect.y - cy, cy - c.rect.w);
+    if (!keep.has(k) && (orbit.dist > 480 || Math.hypot(ex, ey) > 320 || hdCells.size > HD_MAX)) dropHdCell(k);
+  }
+  for (const [, k, info] of want) if (!hdCells.has(k) && hdCells.size < HD_MAX) loadHdCell(k, info);
+}
+function hdTexture(key) {
+  const e = hdTexShared.get(key);
+  if (e) { e.refs++; return e.p; }
+  const entry = { refs: 1, t: null, p: null };
+  entry.p = fetch(`${BASE}hd/tex/${key}.bc1${hdVer()}`).then((r) => (r.ok ? r.arrayBuffer() : null)).then((buf) => {
+    if (buf) entry.t = makeTexture(buf);
+    return entry.t;
+  }).catch(() => null);
+  hdTexShared.set(key, entry);
+  return entry.p;
+}
+function hdTexRelease(key) {
+  const e = hdTexShared.get(key);
+  if (!e || --e.refs > 0) return;
+  e.p.then((t) => t?.dispose());
+  hdTexShared.delete(key);
+}
+const hdVer = () => (hdIndex?.built ? "?v=" + hdIndex.built : "");
+async function loadHdCell(k, info) {
+  const size = hdIndex.cell;
+  const c = { info, rect: new THREE.Vector4(info.x * size, info.y * size, (info.x + 1) * size, (info.y + 1) * size), group: null, materials: new Map(), tex: new Map(), keys: [], state: "loading" };
+  hdCells.set(k, c);
+  try {
+    const r = await fetch(`${BASE}hd/c_${info.x}_${info.y}.bin${hdVer()}`);
+    if (!r.ok) throw new Error(r.status);
+    const buf = await r.arrayBuffer();
+    if (hdCells.get(k) !== c) return;   // dropped while it came
+    // its textures first, so the cell swaps in whole instead of grey
+    const head = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 8, new DataView(buf).getUint32(4, true))));
+    c.keys = [...new Set(head.batches.map((b) => b.tex).filter((t) => t && t !== "@water"))];
+    const texs = [];
+    for (let i = 0; i < c.keys.length; i += 12) texs.push(...(await Promise.all(c.keys.slice(i, i + 12).map(hdTexture))));
+    c.keys.forEach((key, i) => { if (texs[i]) c.tex.set(key, texs[i]); });
+    if (hdCells.get(k) !== c) { c.keys.forEach(hdTexRelease); return; }
+    const parsed = parseTile(buf, c);
+    c.group = parsed.group;
+    c.group.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+    root.add(c.group);
+    c.state = "ready";
+    hdRectsUpdate();
+  } catch (e) {
+    console.warn("hd cell", k, e);
+    hdCells.delete(k);
+    c.keys.forEach(hdTexRelease);
+  }
+}
+function dropHdCell(k) {
+  const c = hdCells.get(k);
+  if (!c) return;
+  hdCells.delete(k);
+  if (c.group) { c.group.removeFromParent(); c.group.traverse((o) => o.geometry?.dispose()); }
+  for (const m of c.materials.values()) m.dispose();
+  if (c.state === "ready") c.keys.forEach(hdTexRelease);
+  hdRectsUpdate();
+}
+function hdRectsUpdate() {
+  let n = 0;
+  for (const c of hdCells.values()) if (c.state === "ready" && n < HD_MAX) hdUniforms.hdRects.value[n++].copy(c.rect);
+  hdUniforms.hdCount.value = n;
+  redraw();
+}
+
+function withClip(m, clip, hd) {
+  if (!clip) return;
+  m.onBeforeCompile = (sh) => clipShader(sh, clip, hd);
+  m.customProgramCacheKey = () => "clip|" + clip;
 }
 
 // one tile file -> a group of meshes (one per batch); `layer1` collects the meshes the near file replaces
-function parseTile(buf) {
+function parseTile(buf, scope = "map") {
   const dv = new DataView(buf);
   if (dv.getUint32(0, true) !== 0x314d4547) throw new Error("not a GodEye tile");
   const hlen = dv.getUint32(4, true);
@@ -253,6 +385,9 @@ function parseTile(buf) {
   group.updateMatrix();
   const layer1 = [];
   for (const b of head.batches) {
+    // a tree card or cut-out whose texture the export did not find has nothing to cut it out with: it showed as grey
+    // boxes floating over the trees (2026-12-03)
+    if (!b.tex && (b.kind === "tree" || b.kind === "cut" || b.kind === "decal")) continue;
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.BufferAttribute(pos.subarray(b.v0 * 3, (b.v0 + b.vn) * 3), 3, true));
     g.setAttribute("uv", new THREE.BufferAttribute(uv.subarray(b.v0 * 2, (b.v0 + b.vn) * 2), 2));
@@ -260,7 +395,7 @@ function parseTile(buf) {
     g.setAttribute("ao", new THREE.BufferAttribute(ao.subarray(b.v0, b.v0 + b.vn), 1, true));
     g.setIndex(new THREE.BufferAttribute(idx.slice(b.i0, b.i0 + b.in), 1));
     g.computeBoundingSphere();
-    const mesh = new THREE.Mesh(g, material(b.tex, b.kind ?? (b.alpha ? "cut" : "")));
+    const mesh = new THREE.Mesh(g, material(b.tex, b.kind ?? (b.alpha ? "cut" : ""), scope));
     mesh.userData.kind = b.kind;
     mesh.userData.tex = b.tex;
     mesh.receiveShadow = b.kind !== "emit";
@@ -309,6 +444,7 @@ function dispose(group) {
 // which tiles are wanted: far ones round the point looked at, near ones when the camera is low and close
 function stream() {
   if (!index) return;
+  hdStream();
   const cx = orbit.tx, cy = orbit.ty;
   const farR = Math.max(4000, orbit.dist * 2.2), nearR = orbit.dist < 2200 ? 1500 : 0;
   // trees: a fifth of the far data, and specks from far away, so they come only when the camera is closer
@@ -405,7 +541,9 @@ async function addBackdrop() {
   for (let j = 0; j < H; j++)
     for (let i = 0; i < W; i++) {
       const k = j * W + i;
-      p.setZ((H - 1 - j) * W + i, g.z[k] < 0 ? -6 : g.zmin[k] - 3);   // PlaneGeometry rows run from +y to -y
+      // under the sea it goes 200 m down: 6 m under the sea plane, the two fought for the depth buffer from far away
+      // and the whole backdrop showed as stripes across the sea (2026-12-03)
+      p.setZ((H - 1 - j) * W + i, g.z[k] < 0 ? -200 : g.zmin[k] - 3);   // PlaneGeometry rows run from +y to -y
     }
   geo.computeVertexNormals();
   const m = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color: 0x7a6e52 }));
@@ -516,8 +654,8 @@ function vehModel(hash) {
   vehModels.set(key, "loading");
   Promise.all([fetch(MODELS + "veh/" + key + ".bin"), fetch(MODELS + "veh/" + key + ".tex")]).then(async ([b, t]) => {
     if (!b.ok) { vehModels.set(key, "none"); return; }
-    const parsed = parseTile(await b.arrayBuffer());
-    if (t.ok) fillPack(await t.arrayBuffer(), false);
+    const parsed = parseTile(await b.arrayBuffer(), "model");
+    if (t.ok) fillPack(await t.arrayBuffer(), 0);
     vehModels.set(key, { group: parsed.group, info: vehIndex[key] });
     redraw();
   }).catch(() => vehModels.set(key, "none"));
@@ -558,8 +696,8 @@ function pedPart(name) {
   pedParts.set(name, "loading");
   Promise.all([fetch(MODELS + "ped/" + name + ".bin"), fetch(MODELS + "ped/" + name + ".tex")]).then(async ([b, t]) => {
     if (!b.ok) { pedParts.set(name, "none"); return; }
-    const parsed = parseTile(await b.arrayBuffer());
-    if (t.ok) fillPack(await t.arrayBuffer(), false);
+    const parsed = parseTile(await b.arrayBuffer(), "model");
+    if (t.ok) fillPack(await t.arrayBuffer(), 0);
     pedParts.set(name, { group: parsed.group });
     redraw();
   }).catch(() => pedParts.set(name, "none"));
@@ -616,7 +754,7 @@ function pedFor(look) {
     g.traverse((o) => {
       if (!o.isMesh) return;
       const kind = o.userData.kind ?? "";
-      if (o.userData.tex && o.userData.tex === keys[0] && want && want !== keys[0]) o.material = material(want, kind);
+      if (o.userData.tex && o.userData.tex === keys[0] && want && want !== keys[0]) o.material = material(want, kind, "model");
       if (kind === "hair") { o.material = o.material.clone(); o.material.color = hair; o.userData.own = true; }
     });
     holder.add(g);
@@ -865,6 +1003,10 @@ export async function start() {
       for (const info of index.tiles) tiles.set(info.x + "," + info.y, { info, far: null, near: null, loading: 0, nearWanted: false });
       addWater();
       addBackdrop();
+      fetch(BASE + "hd/index.json", { cache: "no-cache" }).then((r) => (r.ok ? r.json() : null)).then((j) => {
+        if (!j?.cells) return;
+        hdIndex = { ...j, cells: new Map(j.cells.map((c) => [c.x + "," + c.y, c])) };
+      }).catch(() => {});
     } catch {
       document.getElementById("nomap3d").hidden = false;
     }
@@ -893,4 +1035,4 @@ export function stats() {
 }
 
 // for debugging from the console: the scene, the water and the tiles
-export function debug() { return { THREE, scene, waterGroup, tiles, camera, markers, pedParts, pedIndex, vehModels, lookPieces, pedFor }; }
+export function debug() { return { hdCells, hdIndex, hdUniforms, THREE, scene, waterGroup, tiles, camera, markers, pedParts, pedIndex, vehModels, lookPieces, pedFor }; }

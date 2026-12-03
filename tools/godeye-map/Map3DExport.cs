@@ -589,7 +589,8 @@ static partial class Map3D
     // ---- one tile file
     static long WriteTile(string path, int tx, int ty, TileData t, IEnumerable<Batch> batches, HashSet<string> texNames)
     {
-        var list = batches.Where(b => b.I.Count > 0).ToList();
+        // a tree card or cut-out without its texture has nothing to cut it out with: grey boxes over the trees (2026-12-03)
+        var list = batches.Where(b => b.I.Count > 0 && !(b.Kind is "tree" or "cut" or "decal" && !texNames.Contains(b.Tex))).ToList();
         // the box of this file's vertices: big SLOD models reach far past their tile, and nothing may be squashed
         float x0 = float.MaxValue, y0 = float.MaxValue, x1 = float.MinValue, y1 = float.MinValue;
         foreach (var b in list) foreach (var p in b.P) { x0 = Math.Min(x0, p.X); y0 = Math.Min(y0, p.Y); x1 = Math.Max(x1, p.X); y1 = Math.Max(y1, p.Y); }
