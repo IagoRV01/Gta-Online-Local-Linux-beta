@@ -282,6 +282,24 @@ GTA clients ──ENet──► Game server ──local admin API (127.0.0.1 onl
   - **Sun shadows up close (2026-12-02):** within 900 m, by day, one 4096 shadow map covers the part of the map in view
     (70 to 700 m across). It moves in steps of its own texels, so edges do not crawl. Everything casts and takes
     shadows except glass, light panels and water.
+    - Shadows come from back faces only (`shadowSide = BackSide`). With both sides of the double-sided materials in the
+      shadow map, every surface shaded itself and almost all the ground was in shadow (fixed 2026-12-03: a sunny
+      Little Seoul went from a mean brightness of 22 to 45 of 255; without shadows it is 54).
+    - Check the lighting with scratchpad `shot3d.mjs` (headless Edge on GodEye at 16:00, PNGs with and without the sky
+      occlusion): the Browser pane does not draw while the Claude window is covered.
+  - **Sky occlusion (2026-12-02):** Rockstar bakes how much sky each map vertex sees into its vertex colour (Colour0
+    red: 60-100 at the foot of walls and in corners, 200-255 in the open; plants use the colour for other things and are
+    left out). The exporter writes it in the 4th byte of each vertex's normal (header `"ao": true`; 0 in older files),
+    and the Lambert material scales only the ambient light by it (`AO_MIN` 0.28 for fully occluded spots), as the game
+    does: street canyons, corners and eaves darken, sunlit faces stay as they were.
+  - **1024 px textures for the closest look (2026-12-02):** the textures the game has larger than 512 px (about 700,
+    ~300 MB) also at up to 1024 px (`<key>.h.bc1`, `MAP3D_TEX_HUGE`), in a third pack per tile
+    (`t_<x>_<y>.huge.tex`, `htex` in the index). GodEye fetches it only with the camera under 600 m and the tile's
+    nearest edge within 350 m of the point looked at, and puts the 512 px files back (from the big pack, usually in the
+    browser's cache) when the camera leaves (over 800 m, or 650 m away): a 1024 px texture takes four times the GPU
+    memory.
+  - The map data lives on D: (`godeye/data/map3d` is a junction to `D:\GTALocalOnline\GodEye\map3d`); the old
+    exports are in `D:\GTALocalOnline\GodEye\old-maps`.
   - **The game's full-detail models (`hdcount`, 2026-12-02):** HD and ORPHANHD entities are 880,000 placements,
     1,320 M vertices placed (136 M unique, up to 12 M in one 256 m cell downtown). Too much for a browser layer, so
     the near tiles stay the closest detail.

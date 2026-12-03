@@ -30,6 +30,9 @@ static partial class Map3D
     // the largest side of a texture: in a tile's far pack (the overview), and in its near pack (within 1.5 km)
     static readonly int TexFar = int.TryParse(Environment.GetEnvironmentVariable("MAP3D_TEX_FAR"), out int tf) ? tf : 128;
     static readonly int TexNear = int.TryParse(Environment.GetEnvironmentVariable("MAP3D_TEX_NEAR"), out int tn) ? tn : 512;
+    // the closest look (2026-12-02): the textures the game has larger than TexNear also at up to this size, in a third
+    // pack per tile (t_<x>_<y>.huge.tex) that GodEye fetches only for the tiles right under a low camera
+    static readonly int TexHuge = int.TryParse(Environment.GetEnvironmentVariable("MAP3D_TEX_HUGE"), out int th) ? th : 1024;
 
     sealed class Batch
     {
@@ -38,10 +41,11 @@ static partial class Map3D
         public bool Alpha => Kind is "cut" or "decal" or "tree";
         public int Layer;              // 0 always (far), 1 far but replaced by the tile's near file, 2 near
         public List<Vector3> P = new(); public List<Vector2> U = new(); public List<Vector3> N = new();
+        public List<byte> A = new();   // the game's own sky occlusion per vertex (Colour0 red); empty: none
         public List<int> I = new();
     }
 
-    sealed class Mesh { public string Tex = ""; public string Kind = ""; public Vector3[] P = Array.Empty<Vector3>(); public Vector2[] U = Array.Empty<Vector2>(); public Vector3[] N = Array.Empty<Vector3>(); public int[] I = Array.Empty<int>(); }
+    sealed class Mesh { public string Tex = ""; public string Kind = ""; public Vector3[] P = Array.Empty<Vector3>(); public Vector2[] U = Array.Empty<Vector2>(); public Vector3[] N = Array.Empty<Vector3>(); public byte[] A = Array.Empty<byte>(); public int[] I = Array.Empty<int>(); }
 
     sealed class TileData
     {
@@ -188,6 +192,7 @@ static partial class Map3D
                     {
                         var w = wv[i];
                         b.P.Add(w); b.U.Add(m.U[i]); b.N.Add(Vector3.Normalize(Vector3.Transform(m.N[i], q)));
+                        b.A.Add(m.A.Length > i ? m.A[i] : (byte)255);
                         t.Z0 = Math.Min(t.Z0, w.Z); t.Z1 = Math.Max(t.Z1, w.Z);
                     }
                     foreach (int i in tri) b.I.Add(baseV + i);
@@ -198,7 +203,8 @@ static partial class Map3D
         Console.WriteLine($"left out: {nSunk} sunk entities, {nHidden} hidden by our mods, {nOrphan} far models of nothing but those, {nClipped} triangles standing on our rebuilt sites or showing gone models");
 
         // ---- textures
-        int texOk = 0, texFail = 0, texBig = 0; long texBytes = 0, bigBytes = 0;
+        int texOk = 0, texFail = 0, texBig = 0, texHuge = 0; long texBytes = 0, bigBytes = 0, hugeBytes = 0;
+        var hugeNames = new HashSet<string>();   // the ones with a file for the huge packs (<key>.h.bc1)
         var texNames = new HashSet<string>();
         var bigNames = new HashSet<string>();   // the ones with a larger file for the near packs (<key>.n.bc1)
         var srcSizes = new SortedDictionary<int, int>();
@@ -216,10 +222,14 @@ static partial class Map3D
                 {
                     var big = EncodeTexture(t, TexNear); File.WriteAllBytes(Path.Combine(outDir, "tex", key + ".n.bc1"), big); texBig++; bigBytes += big.Length; bigNames.Add(key);
                 }
+                if (side > TexNear && TexHuge > TexNear)
+                {
+                    var huge = EncodeTexture(t, TexHuge); File.WriteAllBytes(Path.Combine(outDir, "tex", key + ".h.bc1"), huge); texHuge++; hugeBytes += huge.Length; hugeNames.Add(key);
+                }
             }
             catch { texFail++; }
         }
-        Console.WriteLine($"textures: {texOk} written at up to {TexFar} px ({texBytes / 1048576} MB), {texBig} of them also at up to {TexNear} px ({bigBytes / 1048576} MB); {texFail} not found or not decodable");
+        Console.WriteLine($"textures: {texOk} written at up to {TexFar} px ({texBytes / 1048576} MB), {texBig} of them also at up to {TexNear} px ({bigBytes / 1048576} MB), {texHuge} at up to {TexHuge} px ({hugeBytes / 1048576} MB); {texFail} not found or not decodable");
         Console.WriteLine("  the game's own sizes: " + string.Join(", ", srcSizes.Select(kv => $"{kv.Key} px x{kv.Value}")));
 
         // ---- tiles: far (without its trees), trees, near; a texture pack for far+trees and one for near
@@ -243,13 +253,15 @@ static partial class Map3D
             long pf = WritePack(Path.Combine(outDir, bn + ".far.tex"), outDir, farTex.Select(k => (k, k + ".bc1")));
             long pn = nearTex.Count > 0 ? WritePack(Path.Combine(outDir, bn + ".near.tex"), outDir, nearTex.Select(k => (k, k + ".bc1"))) : 0;
             long pb = bigTex.Count > 0 ? WritePack(Path.Combine(outDir, bn + ".big.tex"), outDir, bigTex.Select(k => (k, k + ".n.bc1"))) : 0;
-            foreach (var ext in new[] { ".far.bin", ".tree.bin", ".near.bin", ".far.tex", ".near.tex", ".big.tex" })
+            var hugeTex = farAll.Concat(nearB).Select(b => b.Tex).Where(hugeNames.Contains).ToHashSet();
+            long ph = hugeTex.Count > 0 ? WritePack(Path.Combine(outDir, bn + ".huge.tex"), outDir, hugeTex.Select(k => (k, k + ".h.bc1"))) : 0;
+            foreach (var ext in new[] { ".far.bin", ".tree.bin", ".near.bin", ".far.tex", ".near.tex", ".big.tex", ".huge.tex" })
             {
                 var file = Path.Combine(outDir, bn + ext);
                 if (File.Exists(file)) bytesBr += Brotli(file); else if (File.Exists(file + ".br")) File.Delete(file + ".br");
             }
-            bytesFar += f; bytesNear += n; bytesTree += tr; bytesPacks += pf + pn + pb;
-            index.Add(new { x = tx, y = ty, far = f, tree = tr, near = n, ftex = pf, ntex = pn, btex = pb, z0 = Math.Round(t.Z0), z1 = Math.Round(t.Z1), ents = t.Ents });
+            bytesFar += f; bytesNear += n; bytesTree += tr; bytesPacks += pf + pn + pb + ph;
+            index.Add(new { x = tx, y = ty, far = f, tree = tr, near = n, ftex = pf, ntex = pn, btex = pb, htex = ph, z0 = Math.Round(t.Z0), z1 = Math.Round(t.Z1), ents = t.Ents });
         }
 
         // ---- water: the sea is a plane at 0; lakes and Cayo's own water from the water files
@@ -269,7 +281,7 @@ static partial class Map3D
             catch (Exception ex) { Console.Error.WriteLine($"{inner}: {ex.Message}"); }
         }
         // `built` versions the tile and texture URLs, so browsers never mix a new index with cached old tiles
-        var idx = new { version = 2, built = DateTime.UtcNow.ToString("yyyyMMddHHmmss"), tile = Tile, tex = TexNear, texFar = TexFar, mips = true, packs = true, tiles = index, water };
+        var idx = new { version = 2, built = DateTime.UtcNow.ToString("yyyyMMddHHmmss"), tile = Tile, tex = TexNear, texFar = TexFar, texHuge = TexHuge, mips = true, packs = true, tiles = index, water };
         File.WriteAllText(Path.Combine(outDir, "index.json"), JsonSerializer.Serialize(idx));
         Console.WriteLine($"wrote {index.Count} tiles: far {bytesFar / 1048576} MB, trees {bytesTree / 1048576} MB, near {bytesNear / 1048576} MB, texture packs {bytesPacks / 1048576} MB; Brotli copies {bytesBr / 1048576} MB; {water.Count} raised water quads");
         return 0;
@@ -347,12 +359,17 @@ static partial class Map3D
                 }
                 var m = new Mesh { Tex = isWater ? "@water" : texKey, Kind = kind, P = new Vector3[nv], U = new Vector2[nv], N = new Vector3[nv], I = new int[ixs.Length] };
                 var vb = vd.VertexBytes;
+                // the sky occlusion Rockstar bakes into the map's vertices (Colour0 red: low in corners, under eaves, at
+                // the foot of walls), which the game uses to dim the ambient light. Plants use the colour for other things.
+                int offC = compOff[4] >= 0 && (VertexComponentType)compType[4] == VertexComponentType.Colour && kind != "tree" && !shader.Contains("grass") && !shader.Contains("tree") ? compOff[4] : -1;
+                if (offC >= 0) m.A = new byte[nv];
                 for (int i = 0; i < nv; i++)
                 {
                     int o = i * stride;
                     m.P[i] = new Vector3(BitConverter.ToSingle(vb, o), BitConverter.ToSingle(vb, o + 4), BitConverter.ToSingle(vb, o + 8));
                     m.N[i] = offN >= 0 ? ReadVec3(vb, o + offN, typeN) : Vector3.UnitZ;
                     m.U[i] = offT >= 0 ? ReadVec2(vb, o + offT, typeT) : Vector2.Zero;
+                    if (offC >= 0) m.A[i] = vb[o + offC];
                 }
                 for (int i = 0; i < ixs.Length; i++) m.I[i] = ixs[i] < nv ? ixs[i] : 0;
                 list.Add(m);
@@ -592,14 +609,15 @@ static partial class Map3D
                     vw.Write(Q((p.X - ox) / span)); vw.Write(Q((p.Y - oy) / span)); vw.Write(Q((p.Z - oz) / zspan));
                     vw.Write(BitConverter.HalfToUInt16Bits((System.Half)Clamp(b.U[i].X))); vw.Write(BitConverter.HalfToUInt16Bits((System.Half)Clamp(b.U[i].Y)));
                     var n = b.N[i];
-                    vw.Write((sbyte)Math.Round(n.X * 127)); vw.Write((sbyte)Math.Round(n.Y * 127)); vw.Write((sbyte)Math.Round(n.Z * 127)); vw.Write((sbyte)0);
+                    vw.Write((sbyte)Math.Round(n.X * 127)); vw.Write((sbyte)Math.Round(n.Y * 127)); vw.Write((sbyte)Math.Round(n.Z * 127));
+                    vw.Write(b.A.Count > i ? b.A[i] : (byte)255);   // the sky occlusion (header "ao"); older files: 0
                 }
                 foreach (int i in b.I) iw.Write((ushort)i);
                 meta.Add(new { tex = texNames.Contains(b.Tex) || b.Tex == "@water" ? b.Tex : "", alpha = b.Alpha, kind = b.Kind, layer = b.Layer, v0 = vStart, vn = b.P.Count, i0 = iStart, @in = b.I.Count });
                 vStart += b.P.Count; iStart += b.I.Count;
             }
         }
-        var header = JsonSerializer.SerializeToUtf8Bytes(new { origin = new[] { ox, oy, oz }, scale = new[] { span, span, zspan }, batches = meta });
+        var header = JsonSerializer.SerializeToUtf8Bytes(new { origin = new[] { ox, oy, oz }, scale = new[] { span, span, zspan }, ao = true, batches = meta });
         int pad = (4 - (8 + header.Length) % 4) % 4;   // vertex data 4-byte aligned for the browser's typed arrays
         using var f = File.Create(path);
         using var w = new BinaryWriter(f);

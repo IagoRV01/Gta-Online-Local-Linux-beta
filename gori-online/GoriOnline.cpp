@@ -1897,7 +1897,40 @@ static void HomeRespawnTick() {
     Vec3 e = PropExt(i);
     LO().setHomeRespawn(e.x, e.y, e.z, 0.f, inside ? 1 : 0);
 }
+// Standing inside one of your properties without having come in by its door: the game started where you saved (the
+// session restores your position), or a respawn put you inside some other way. Gori did not know you were in, so the
+// door did nothing and you could not leave (2026-12-02). After 3 s in the same interior, take you in properly, like a
+// respawn at home: the front door spot, the interior's sets, and the door works.
+static bool InGarage();   // in one of your garages (defined with g_garProp)
+static int g_adoptProp = -1, g_adoptSeen = 0;
+static unsigned g_adoptAt = 0;
+static bool AdoptInsideTick(Vec3 mp, bool onFoot) {
+    if ((unsigned)Now() - g_adoptAt < 1000) return false;
+    g_adoptAt = (unsigned)Now();
+    int me = Me();
+    int in = onFoot && !g_menuOpen && !InGarage() && !Dead(me) && !NB(N<int>(N_IS_SCREEN_FADED_OUT)) && !NB(N<int>(N_IS_SCREEN_FADING_OUT))
+             ? N<int>(N_GET_INTERIOR_FROM_ENTITY, me) : 0;
+    int found = -1;
+    if (in) for (auto &o : g_props) {
+        int i = FindProp(o);
+        if (i < 0 || PROPS[i].type == T_VILLA || PROPS[i].type == T_KOSATKA) continue;
+        const InteriorDef *d = PropInterior(i);
+        if (!d || Dist(mp, V3(d->x, d->y, d->z)) > 80.f) continue;
+        if (N<int>(N_GET_INTERIOR_AT_COORDS, d->x, d->y, d->z) != in) continue;
+        if (found < 0) found = i;
+        if (o == g_spawnProp) { found = i; break; }   // Online's cheaper flats share one interior: your spawn location's first
+    }
+    if (found < 0 || found != g_adoptProp) { g_adoptProp = found; g_adoptSeen = found < 0 ? 0 : 1; return false; }
+    if (++g_adoptSeen < 3) return false;
+    g_adoptProp = -1; g_adoptSeen = 0;
+    Log("inside %s without coming in by the door (%.1f %.1f %.1f): taken in", PROPS[found].name, mp.x, mp.y, mp.z);
+    g_noWalkIn = true;
+    EnterProperty(found);
+    return true;
+}
+static unsigned g_propTicks = 0, g_propTickAt = 0;   // PropertiesTick runs and the last one (doorwhy)
 static void PropertiesTick() {
+    ++g_propTicks; g_propTickAt = (unsigned)Now();
     int me = Me(); Vec3 mp = Pos(me);
     HomeRespawnTick();
     NaptResolveTick(mp);
@@ -1914,7 +1947,9 @@ static void PropertiesTick() {
         if (onlineDoor && onFoot && !g_menuOpen && !AptActBusy() && InOnlineExitArea(g_inside, me)) {
             bool gar = GarageSlots(g_inside) > 0;
             Help(std::string("Press ~INPUT_CONTEXT~ to exit to the street.") + (gar ? GARAGE_HELP : ""));
-            if (JustPressed(51)) { ExitProperty(); return; }
+            // read the press even while something holds INPUT_CONTEXT (like the garage key): the door has to work
+            bool e = JustPressed(51), eHeld = !e && NB(N<int>(N_IS_DISABLED_CONTROL_JUST_PRESSED, 0, 51));
+            if (e || eHeld) { Log("door: E%s, out to the street", eHeld ? " (control held by the game)" : ""); ExitProperty(); return; }
             if (gar && GarageKeyPressed()) { int pi = g_inside; g_inside = -1; EnterGarage(pi, 0); return; }
             return;
         }
@@ -1932,6 +1967,7 @@ static void PropertiesTick() {
         }
         return;
     }
+    if (AdoptInsideTick(mp, onFoot)) return;
     OnlineBuildingsTick(mp, onFoot);
     for (auto &o : g_props) {
         int i = FindProp(o);
@@ -2067,6 +2103,7 @@ static Vec3 GLocal(const GInst &I, float lx, float ly, float lz) {
 }
 static const int GARMAX = 20;
 static int g_garProp = -1, g_garPage = 0, g_garCar[GARMAX] = {0}, g_garIdx[GARMAX] = {0};
+static bool InGarage() { return g_garProp >= 0; }
 static Vec3 g_garSpawn = {};
 static void ClearGarageCars(int keep) { for (int k = 0; k < GARMAX; ++k) { if (g_garCar[k] && g_garCar[k] != keep) DeleteEntity(g_garCar[k]); g_garCar[k] = 0; } }
 static std::string ModelNameOf(int v) {
@@ -5962,6 +5999,14 @@ static void CommandTick() {
             } else Log("door: not inside a GTA Online interior");
         }
         else if (a[0] == "leave") { if (g_inside >= 0) ExitProperty(); }
+        else if (a[0] == "doorwhy") {   // why the front door prompt does or does not show (test)
+            Vec3 da; float dh;
+            Log("doorwhy: inside %d (%s) freemode %d onFoot %d menu %d actBusy %d garProp %d onlineDoor %d inArea %d propTicks %u, last %u ms ago; hud hidden %d radar hidden %d control on %d E enabled %d help shown %d",
+                g_inside, g_inside >= 0 ? PROPS[g_inside].name : "-", (int)Freemode(), (int)!InAnyVehicle(), (int)g_menuOpen, (int)AptActBusy(), g_garProp,
+                g_inside >= 0 ? (int)OnlinePoint(g_inside, 1, da, dh) : -1, g_inside >= 0 ? (int)InOnlineExitArea(g_inside, Me()) : -1, g_propTicks, (unsigned)Now() - g_propTickAt,
+                (int)NB(N<int>(N_IS_HUD_HIDDEN)), (int)NB(N<int>(N_IS_RADAR_HIDDEN)), (int)NB(N<int>(N_IS_PLAYER_CONTROL_ON, N<int>(N_PLAYER_ID))),
+                (int)NB(N<int>(N_IS_CONTROL_ENABLED, 0, 51)), (int)NB(N<int>(N_IS_HELP_MESSAGE_BEING_DISPLAYED)));
+        }
         else if (a[0] == "aptact" && a.size() > 1) AptActCommand(a[1]);   // aptact <T|C|B|W|S|D|P>: the apartment activity (test)
         else if (a[0] == "outfitclear" && a.size() > 1) { int i = std::atoi(a[1].c_str()) - 1; if (i >= 0 && i < 6) { g_outfit[i].clear(); Save(); } }   // a wardrobe slot (1-6) back to empty (tests)
         else if (a[0] == "seatpose" && a.size() > 2) { g_seatFwd = (float)std::atof(a[1].c_str()); g_seatUp = (float)std::atof(a[2].c_str()); if (a.size() > 3) g_seatScen = a[3]; }

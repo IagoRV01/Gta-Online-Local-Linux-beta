@@ -12,7 +12,8 @@ const tiles = new Map();            // "x,y" -> {info, far, tree: {group, layer1
 const materials = new Map();        // tex key + kind -> material
 const texCache = new Map();         // tex key -> its texture: a grey pixel until its pack arrives
 const texFilled = new Set();        // tex keys whose real texture is in
-const texBig = new Set();           // tex keys whose larger texture (a big pack's) is in
+const texLevel = new Map();         // tex key -> which file is in: 1 its big pack's (512 px), 2 its huge pack's (1024 px)
+const hugeOwners = new Map();       // tex key -> the tiles whose huge pack holds it while they are close
 const texUsers = new Map();         // tex key -> the materials drawing with it (a filled texture is a new object)
 let s3tc = false;                   // the GPU takes BC1 as it is (and its sRGB form): no decoding, a quarter of the memory
 const markers = new Map();          // player id -> {group, label}
@@ -111,19 +112,27 @@ function fillTexture(key, buf) {
 // A tile has three: far (with its far file), near (with its near file: the textures the far pack lacks) and big, the
 // larger files of everything the tile draws. Those take the place of the small ones when the camera is close, and only
 // where the GPU keeps them compressed: decoded, a city of them would not fit a phone's memory (nor its data plan).
-function fillPack(buf, big) {
+// The huge pack (2026-12-02) holds the 1024 px files for the tiles right under a low camera; they go back to the big
+// pack's files when the camera leaves (four times the GPU memory each). `level` 0 small, 1 big, 2 huge; `only` limits
+// a refill to some keys, and `down` lets a big file replace a huge one.
+function fillPack(buf, level, only = null, down = false) {
   const dv = new DataView(buf);
   if (dv.getUint32(0, true) !== 0x31544547) throw new Error("not a GodEye texture pack");
   const n = dv.getUint32(4, true);
+  const keys = [];
   let off = 8 + n * 8;
   for (let i = 0; i < n; i++) {
     const key = dv.getUint32(8 + i * 8, true).toString(16).padStart(8, "0"), len = dv.getUint32(12 + i * 8, true);
-    if (big ? !texBig.has(key) : !texFilled.has(key)) {
+    const have = texLevel.get(key) ?? 0;
+    const want = level === 0 ? !texFilled.has(key) : only ? only.has(key) && (down || have < level) : have < level;
+    if (want) {
       fillTexture(key, buf.slice(off, off + len));
-      if (big) texBig.add(key);
+      if (level > 0) texLevel.set(key, level);
+      keys.push(key);
     }
     off += len;
   }
+  return keys;
 }
 
 async function loadPack(t, kind) {
@@ -133,9 +142,31 @@ async function loadPack(t, kind) {
   try {
     const r = await fetch(`${BASE}t_${t.info.x}_${t.info.y}.${kind}.tex${ver()}`);
     if (!r.ok) { t[flag] = r.status === 404 ? "none" : null; return; }   // not there: not asked for again
-    fillPack(await r.arrayBuffer(), kind === "big");
+    const keys = fillPack(await r.arrayBuffer(), kind === "huge" ? 2 : kind === "big" ? 1 : 0);
+    if (kind === "huge") {
+      t.hugeKeys = keys;
+      for (const k of keys) { if (!hugeOwners.has(k)) hugeOwners.set(k, new Set()); hugeOwners.get(k).add(t); }
+      if (!t.hugeWanted) dropHuge(t);   // the camera left while it came
+    }
     t[flag] = "done";
   } catch (e) { console.warn("pack", t.info.x, t.info.y, kind, e); t[flag] = null; }
+}
+
+// a tile left the close look: its 1024 px textures that no other close tile holds go back to the 512 px ones
+async function dropHuge(t) {
+  const keys = t.hugeKeys ?? [];
+  t.hugeKeys = null; t.hugeTex = null;
+  const back = new Set();
+  for (const k of keys) {
+    const o = hugeOwners.get(k);
+    o?.delete(t);
+    if (!o || o.size === 0) { hugeOwners.delete(k); back.add(k); }
+  }
+  if (!back.size) return;
+  try {
+    const r = await fetch(`${BASE}t_${t.info.x}_${t.info.y}.big.tex${ver()}`);
+    if (r.ok) fillPack(await r.arrayBuffer(), 1, new Set([...back].filter((k) => !hugeOwners.has(k))), true);
+  } catch (e) { console.warn("pack", t.info.x, t.info.y, "big again", e); }
 }
 
 // how a batch is drawn comes from its shader family (tools/godeye-map): solid, cut-out, decal, tree, glass, light
@@ -154,6 +185,10 @@ function material(key, kind) {
     m = new THREE.MeshPhongMaterial({ color: 0x9fbccc, specular: 0x8899aa, shininess: 80, transparent: true, opacity: 0.45, depthWrite: false, side: THREE.DoubleSide });
   } else {
     m = new THREE.MeshLambertMaterial({ color: key ? 0xffffff : 0x9a9a92, side: THREE.DoubleSide });
+    withSkyOcclusion(m);
+    // shadows from the back faces only: with both sides in the shadow map every surface shaded itself and almost all
+    // the ground came out in shadow (2026-12-03; the mean brightness of a sunny Little Seoul went from 22 to 45 of 255)
+    m.shadowSide = THREE.BackSide;
     if (kind === "cut" || kind === "tree" || kind === "decal" || kind === "hair") { m.alphaTest = 0.5; m.alphaToCoverage = true; }
     // decals pulled towards the camera by the slope factor only: three.js flips its sign for a reversed depth buffer,
     // not the units'
@@ -165,6 +200,23 @@ function material(key, kind) {
   }
   materials.set(k, m);
   return m;
+}
+
+// The game's sky occlusion (2026-12-02): Rockstar bakes how much sky each vertex sees into the map's vertex colour,
+// and the game dims its ambient light with it. Tiles carry it per vertex (attribute "ao", 1 where a file has none);
+// here it scales the ambient (sky) light only, so street canyons, corners and the foot of walls darken while sunlit
+// faces stay as they are. AO_MIN keeps fully occluded spots from going black (they still get light bounced around).
+const AO_MIN = 0.28;
+function withSkyOcclusion(m) {
+  m.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader
+      .replace("#include <common>", "#include <common>\nattribute float ao;\nvarying float vSkyAo;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvSkyAo = ao;");
+    sh.fragmentShader = sh.fragmentShader
+      .replace("#include <common>", "#include <common>\nvarying float vSkyAo;")
+      .replace("#include <aomap_fragment>", `#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= mix(${AO_MIN.toFixed(2)}, 1.0, vSkyAo);`);
+  };
+  m.customProgramCacheKey = () => "skyao";
 }
 
 // one tile file -> a group of meshes (one per batch); `layer1` collects the meshes the near file replaces
@@ -179,6 +231,7 @@ function parseTile(buf) {
   const raw16 = new Uint16Array(buf, vOff, nv * 7);
   const raw8 = new Int8Array(buf, vOff, nv * 14);
   const pos = new Uint16Array(nv * 3), uv = new Float32Array(nv * 2), nrm = new Float32Array(nv * 3);
+  const ao = new Uint8Array(nv).fill(255), rawU8 = head.ao ? new Uint8Array(buf, vOff, nv * 14) : null;
   // the tile is scaled unevenly (xy by the tile span, z by its height range); normals are stored in world space, so
   // they are pre-scaled here for the normal matrix (the inverse scale) to bring them back
   const kz = head.scale[2] / head.scale[0];
@@ -188,6 +241,7 @@ function parseTile(buf) {
     uv[i * 2] = HALF[raw16[o + 3]]; uv[i * 2 + 1] = HALF[raw16[o + 4]];
     const nx = raw8[i * 14 + 10], ny = raw8[i * 14 + 11], nz = raw8[i * 14 + 12] * kz, l = Math.hypot(nx, ny, nz) || 1;
     nrm[i * 3] = nx / l; nrm[i * 3 + 1] = ny / l; nrm[i * 3 + 2] = nz / l;
+    if (rawU8) ao[i] = rawU8[i * 14 + 13];
   }
   let iOff = vOff + nv * 14;
   if (iOff % 4) iOff += 4 - (iOff % 4);
@@ -203,6 +257,7 @@ function parseTile(buf) {
     g.setAttribute("position", new THREE.BufferAttribute(pos.subarray(b.v0 * 3, (b.v0 + b.vn) * 3), 3, true));
     g.setAttribute("uv", new THREE.BufferAttribute(uv.subarray(b.v0 * 2, (b.v0 + b.vn) * 2), 2));
     g.setAttribute("normal", new THREE.BufferAttribute(nrm.subarray(b.v0 * 3, (b.v0 + b.vn) * 3), 3));
+    g.setAttribute("ao", new THREE.BufferAttribute(ao.subarray(b.v0, b.v0 + b.vn), 1, true));
     g.setIndex(new THREE.BufferAttribute(idx.slice(b.i0, b.i0 + b.in), 1));
     g.computeBoundingSphere();
     const mesh = new THREE.Mesh(g, material(b.tex, b.kind ?? (b.alpha ? "cut" : "")));
@@ -264,6 +319,12 @@ function stream() {
     const d = Math.hypot(mx - cx, my - cy);
     t.nearWanted = d < nearR && t.info.near > 0;
     if (s3tc && d < nearR && t.info.btex > 0 && t.far && !t.bigTex) loadPack(t, "big");   // its larger textures
+    // the closest look: the 1024 px files, for the tiles within reach of a camera under 600 m (the nearest edge of the
+    // tile within 350 m of the point looked at); dropped again 300 m further out
+    const edge = Math.hypot(Math.max(0, Math.abs(mx - cx) - index.tile / 2), Math.max(0, Math.abs(my - cy) - index.tile / 2));
+    const hugeIn = s3tc && orbit.dist < 600 && edge < 350, hugeOut = !s3tc || orbit.dist > 800 || edge > 650;
+    if (hugeIn && t.info.htex > 0 && t.bigTex === "done" && !t.hugeTex) { t.hugeWanted = true; loadPack(t, "huge"); }
+    else if (hugeOut && t.hugeWanted) { t.hugeWanted = false; if (t.hugeTex === "done") dropHuge(t); }
     if (d < farR && !t.far && !t.loading) order.push([d, t, "far"]);
     if (t.nearWanted && !t.near && !t.loading) order.push([d * 0.5, t, "near"]);
     if (d < treeR && t.far && !t.tree && t.info.tree > 0 && !t.loading) order.push([d * 0.8, t, "tree"]);

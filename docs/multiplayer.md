@@ -142,6 +142,14 @@ the property table at boot, and `am_mp_property_ext.c`, the exterior cutscenes) 
   - The front door's prompt comes before the apartment's activities (an activity spot near the door, a sofa or the planning board, used to take the prompt and E did nothing there now and then). The walk-in corona outside reacts within 1.4 m (was 1.1 m). Several properties in one building are picked with LB / RB on a pad (the arrows on a keyboard).
   - Gori's `Teleport()` puts you on the ground right under the target point when there is one near its height, and only looks from 50 m up when there is none: leaving the casino it used to find the canopy over its doors and put you on the roof.
   - Spawn location (interaction menu > My Properties > Set as Spawn Location, test command `spawnprop <name>`): Gori tells LocalOnline every 3 s (API v17 `LocalOnline_SetHomeRespawn(x, y, z, h, inside)`), and a freemode death respawns you there instead of at the nearest hospital (a job's own point still comes first). A home with an interior: LocalOnline keeps the screen black, and as soon as `LocalOnline_LastRespawnKind()` says 2 (the spawn location) Gori takes you straight inside (no walk-in scene), as GTA Online does; LocalOnline fades in by itself after 12 s if nobody did. Checked in game 2026-11-23 on the test server: died in Legion Square, back inside Eclipse Towers Apt 31 (the game's death restart still moves YOU to a hospital twice, LocalOnline brings you back); Q at the door to the garage, E to the street, the casino's exit on the pavement at z 81 under its canopy.
+- **Starting inside a property (2026-12-03):** LocalOnline puts you back where you saved, so a session saved in a flat
+  starts inside it without Gori knowing (it only knew through its own door), and the front door did nothing: you could
+  not leave. Gori now notices you standing in one of your properties' interiors (3 s in the same interior, on foot, no
+  menu, not in a garage; Online's cheaper flats share an interior, so your spawn location comes first) and takes you in
+  as a respawn at home does: the front door spot, the interior's sets, and the door works. E at the door is also read
+  while the game holds INPUT_CONTEXT. Verified on the BC-250: started in Del Perro Heights Apt 20, `inside ... taken
+  in`, E at the door, out on the street. Test commands: `door` (stand in the exit area), `doorwhy` (every condition of
+  the door prompt in the log).
 - **Entrances:** walk-in and garage markers are computed exactly like GTA Online (door + door
   template, `func_58`), drawn like `am_mp_property_ext` (blue, 0.75 m, 0.25 m under the ground).
   Driving into the garage uses Online's trigger area. One marker per building; several owned
