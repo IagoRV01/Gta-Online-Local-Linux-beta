@@ -61,6 +61,8 @@ No Rockstar servers, no Internet and no third-party accounts: everything lives o
   are not copied.
 - It only works with GTA V Legacy **1.0.3889**, not with GTA V Enhanced.
 - Online's jobs are recreations, not Rockstar's originals.
+- The author's own map (Isla Neón, Hawick Gardens, the Mile High Club tower and their flats) is not published, because it
+  has parts made from the game's files. Without it, the mod shows nothing that depends on that map.
 
 ## GodEye: the session seen (and played) from a browser
 

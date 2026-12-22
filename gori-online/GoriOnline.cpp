@@ -549,11 +549,21 @@ static const PropDef PROPS_GORI[] = {
 };
 static std::vector<PropDef> PROPS;
 static int NPROPS = 0;
+// The map pack (Isla Neon, Hawick Gardens, the Mile High Club and our flats: dlcpacks/islaneon) is not part of the public download.
+// Without it nothing of ours that stands in it may show: no island on the radar, no doors to buildings that are not there.
+static bool MapPack() {
+    static int has = -1;   // tests: -DNO_MAP_PACK builds the plugin as if it were missing
+#ifdef NO_MAP_PACK
+    return false;
+#endif
+    if (has < 0) has = NB(N<int>(N_IS_MODEL_IN_CDIMAGE, Joaat("islaneon_ter_3_3_land"))) ? 1 : 0;
+    return has == 1;
+}
 static void BuildProps() {
     if (NPROPS) return;
     for (int i = 0; i < NO_PROPS; ++i) PROPS.push_back(O_PROPS[i]);
-    for (const PropDef &p : PROPS_GORI) PROPS.push_back(p);
-    NaptAddProps(PROPS);
+    for (const PropDef &p : PROPS_GORI) if (MapPack() || (p.type != T_VILLA && p.type != T_DATACENTER && std::strcmp(p.name, "Mile High Club Office"))) PROPS.push_back(p);
+    if (MapPack()) NaptAddProps(PROPS);
     NPROPS = (int)PROPS.size();
 }
 static const OBuilding *BuildingOf(int i) { return i >= 0 && i < NPROPS && PROPS[i].ob >= 0 ? BldAt(PROPS[i].ob) : nullptr; }
@@ -677,7 +687,7 @@ static void LoadText(const std::string &text) {
         else if (k == "heistcutsx") g_heistCutsX = std::atoi(v.c_str());
         else if (k == "heistaward") { auto p = Split(v, '|'); if (p.size() > 5) { g_ha.first = std::atoi(p[0].c_str()); g_ha.next = std::atoi(p[1].c_str()); g_ha.broken = p[2] == "1"; g_ha.dead = p[3] == "1"; g_ha.crewBroken = p[4] == "1"; g_ha.crewSet = p[5] == "1"; g_ha.crew = p.size() > 6 ? p[6] : ""; } }
         else if (k == "heist") { auto p = Split(v, '|'); int i = std::atoi(p[0].c_str()); if (i >= 0 && i < NHEISTS && p.size() > 1) g_heistStage[i] = std::atoi(p[1].c_str()); }
-        else if (k == "prop") { std::string n = Renamed(v); if (FindProp(n) >= 0 && !Owns(n)) g_props.push_back(n); }
+        else if (k == "prop") { std::string n = Renamed(v); if ((FindProp(n) >= 0 || !MapPack()) && !Owns(n)) g_props.push_back(n); }   // without the map pack its properties are kept in the save, just not shown
         else if (k == "biz") {
             auto p = Split(v, '|');
             if (p.size() < 4 || BizOf(p[0])) continue;
@@ -3893,6 +3903,7 @@ static void IslandParked(const Vec3 &mp) {
     }
 }
 static void IslandLifeTick() {
+    if (!MapPack()) return;
     if (!g_islBlip) g_islBlip = CoordBlip(V3(ISLAND_CX, ISLAND_CY, 5.f), 307, 27, "Isla Neon", false);
     int now = Now();
     if (now - g_islLast < 400) return;
@@ -4430,7 +4441,7 @@ static void BuildMenu(const Frame &f, std::string &title, std::string &sub, std:
         items.push_back({"Real Estate", ">", "Dynasty 8 and Maze Bank Foreclosures: homes, offices and businesses.", [] { Open(M_REALESTATE); }});
         items.push_back({"Vehicle Websites", ">", "Every Online vehicle: Legendary, SSASA, Warstock, Elitas, Docktease.", [] { Open(M_SITES); }});
         items.push_back({"Internet", "", "The browser, like your phone's.", [] { CloseMenu(); if (!g_realWebDefault || !RealWebOpen("WWW_EYEFIND_INFO")) OpenInternet(); }});
-        items.push_back({"Isla Neon", ">", "Your island from goricito.cc, in the ocean west of Los Santos.", [] { Open(M_ISLAND); }});
+        if (MapPack()) items.push_back({"Isla Neon", ">", "Your island from goricito.cc, in the ocean west of Los Santos.", [] { Open(M_ISLAND); }});
         break;
     }
     case M_INV: {
@@ -5010,7 +5021,9 @@ static std::vector<int> g_mapBlips;
 static int g_mapColours[7] = {5, 25, 40, 39, 4, 62, 4};    // sand, grass, rock, city ground, road, building, runway (HUD colours)
 // ---------------------------------------------------------------- Mile High Club: the finished tower replaces the construction site
 static void MhcInit() {
+    if (!MapPack()) return;   // the construction site stays as the game has it
     int n = 0;
+    N(N_CREATE_MODEL_HIDE, -218.8f, -1074.f, 26.6f, 250.f, 2711941752u, 1);   // dt1_21_detail: the site's torn netting and weeds, left in front of the lobby
     for (const MhcHide &h : MHC_HIDE) {
         uint32_t m = h.name ? Joaat(h.name) : h.hash;
         N(N_CREATE_MODEL_HIDE, h.x, h.y, h.z, 2.5f, m, 1);
@@ -5021,6 +5034,7 @@ static void MhcInit() {
 static void BuildIslandMap() {
     for (int &b : g_mapBlips) RemoveBlip(b);
     g_mapBlips.clear();
+    if (!MapPack()) return;
     for (const MapRect &r : ISLAND_MAP) {
         int b = N<int>(N_ADD_BLIP_FOR_AREA, r.cx, r.cy, 0.f, r.w, r.h);
         if (!b) continue;
@@ -6375,7 +6389,7 @@ static void ApplyOnlineMap(bool force) {
 // Starting state of a new profile (story: what the first versions gave; YOU: a new Online player).
 static void EnsureDefaults() {
     if (!g_starter) { g_starter = true; AddCash(50000); Save(); Notify("~g~Gori Online~s~: here's your ~g~$50,000~s~ starter bonus."); }
-    if (!Owns("Isla Neon Villa")) { g_props.push_back("Isla Neon Villa"); Save(); }
+    if (MapPack() && !Owns("Isla Neon Villa")) { g_props.push_back("Isla Neon Villa"); Save(); }
 }
 // GTA Local Online switched between the story characters and YOU: put the other profile in place.
 static void SwitchProfile(bool you) {
@@ -6443,7 +6457,7 @@ static void ScriptMain() {
     g_lastLevel = LevelOf(g_rp);
     g_rand = (unsigned)GetTickCount();
     while (!NB(N<int>(N_IS_PLAYER_PLAYING, Player()))) Wait(500);
-    Log("Gori Online v3 started (%d properties, %d vehicles owned)", NPROPS, (int)g_garage.size());
+    Log("Gori Online v3 started (map pack %s, %d properties, %d vehicles owned)", MapPack() ? "yes" : "no", NPROPS, (int)g_garage.size());
     TrackCharacter();
     Log("character %d", g_char);
     EnsureDefaults();
@@ -6512,7 +6526,7 @@ static void ScriptMain() {
         if (fm) ArenaWarWorldTick();
         if (fm || g_inside >= 0) PropertiesTick();   // inside a property (a heist from the planning board) it still runs
         BuzzTick();
-        if (fm) { DcDoorTick(); PlazaTick(); GardensTick(); GardensValetTick(); }
+        if (fm && MapPack()) { DcDoorTick(); PlazaTick(); GardensTick(); GardensValetTick(); }
         NaptHideTick();
         NightModelsTick();
         BusinessTick();
@@ -6533,6 +6547,7 @@ static void ScriptMain() {
     }
 }
 
+#include "CrashTrace.inc"
 BOOL APIENTRY DllMain(HMODULE mod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         char path[MAX_PATH]; GetModuleFileNameA(mod, path, MAX_PATH);
@@ -6540,6 +6555,7 @@ BOOL APIENTRY DllMain(HMODULE mod, DWORD reason, LPVOID) {
         g_dir = s == std::string::npos ? std::string() : p.substr(0, s + 1);
         g_iniPath = g_dir + "GoriOnline.ini";
         if (!BindScriptHook()) return TRUE;
+        TraceInit();
         shv_scriptRegister(mod, ScriptMain);
         shv_keyboardRegister(OnKey);
     } else if (reason == DLL_PROCESS_DETACH) {

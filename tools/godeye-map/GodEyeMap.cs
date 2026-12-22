@@ -18,6 +18,10 @@ static class MapExport
             return 1;
         }
         GTA5Keys.LoadFromPath(args[0], false, null);
+        if (args[1] == "texdump") return Map3D.TexDump(args[0], args[2], args[3], args.Length > 4 ? int.Parse(args[4]) : 256);
+        if (args[1] == "grassinfo") return Map3D.GrassInfo(args[0], args[2]);
+        if (args[1] == "propshaders") return Map3D.PropShaders(args[0], args[2]);
+        if (args[1] == "propdump") return Map3D.PropDump(args[0], args[2], args[3], args.Skip(4).ToArray());
         if (args[1] == "stats3d") return Map3D.Stats(args[0], args.Skip(2).ToArray());
         if (args[1] == "shaders3d") return Map3D.Shaders(args[0], args.Skip(2).ToArray());
         if (args[1] == "ents3d") return Map3D.Ents(args[0], args.Skip(2).ToArray());

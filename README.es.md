@@ -56,7 +56,8 @@ Sin servidores de Rockstar, sin Internet y sin cuentas de terceros: todo vive en
 **Limitaciones conocidas:** el nivel de búsqueda es del juego de cada jugador (como en Online), y de los NPC de
 otros juegos no se copian los golpes cuerpo a cuerpo ni subir escaleras de mano; solo funciona con la versión
 **1.0.3889** de GTA V Legacy (no con GTA V Enhanced); los trabajos de Online son recreaciones, no los
-originales de Rockstar.
+originales de Rockstar. El mapa propio del autor (Isla Neón, Hawick Gardens, la torre Mile High Club y sus pisos) no se
+publica porque lleva piezas hechas con archivos del juego; sin él, el mod no enseña nada que dependa de ese mapa.
 
 ## GodEye: la partida vista (y jugada) desde el navegador
 
