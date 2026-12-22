@@ -231,6 +231,12 @@ GTA clients ──ENet──► Game server ──local admin API (127.0.0.1 onl
   - Export of 2026-11-15 (11 min, built 20261115195325): Hawick Gardens with its towers' outside skin and the site's
     own edges, and the night lighting of Hawick and the Mile High Club. Their lit windows and LED lines are
     `emissivenight` panels, so the viewer draws them as light panels (`emit`), shown at night only.
+  - **Only some tiles** (2026-12-22, after Isla Neon, Hawick and the Mile High Club were rebuilt): `map3d <out> tiles=x0,y0,x1,y1` and
+    `map3dhd <out> box=...` export one area, `tools/godeye-sat/brotli.mjs` compresses it and `tools/godeye-sat/merge_tiles.py` puts it into the
+    whole map; then `render.mjs ... <block> <block>` and `tiles.py` redraw the 2D map there. `scripts/export_map3d_bc250.sh` runs the export on
+    the BC-250 (the game is only installed there now; a whole export needs over 10 GB of memory, too much for it).
+  - Game trees and props that **our** maps place are drawn with their lightest detail level, and the small ones only in the HD cells:
+    in full they made one tile of 230 MB.
   - `GodEyeMap <gta> strings <path part> <regex>` prints the text strings in the game files whose path contains that
     part (unpacked first), e.g. the effect names in `ptfx.rpf\core.ypt`.
   - Players: a pin, a heading arrow and a name, interpolated like the 2D map. Picking a player follows them.

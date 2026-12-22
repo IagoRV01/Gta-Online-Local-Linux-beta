@@ -56,6 +56,9 @@ static partial class Map3D
 
     public static int Export(string gta, string outDir, string[] extra)
     {
+        // tiles=x0,y0,x1,y1 (tile numbers, inclusive): only those, for tools/godeye-sat/merge_tiles.py to put into an earlier export
+        var only = extra.FirstOrDefault(a => a.StartsWith("tiles="))?[6..].Split(',').Select(int.Parse).ToArray();
+        extra = extra.Where(a => !a.StartsWith("tiles=")).ToArray();
         var ix = Scan(gta, extra);
         Directory.CreateDirectory(outDir);
         Directory.CreateDirectory(Path.Combine(outDir, "tex"));
@@ -84,7 +87,7 @@ static partial class Map3D
         var tiles = new Dictionary<(int, int), TileData>();
         var meshes = new Dictionary<uint, List<Mesh>>();
         var textures = new Dictionary<string, (uint tex, uint txd, DrawableBase d)>();   // tex key -> where to find it
-        int nFar = 0, nSlod = 0, nNear = 0, nUnder = 0, nOurs = 0, noModel = 0, nSunk = 0, nHidden = 0, nOrphan = 0; long nClipped = 0;
+        int nSmall = 0, nFar = 0, nSlod = 0, nNear = 0, nUnder = 0, nOurs = 0, noModel = 0, nSunk = 0, nHidden = 0, nOrphan = 0; long nClipped = 0;
         var clearing = LoadClearing(ix, ymaps, meshes, textures);   // our rebuilt sites: what the game still draws over them goes
         (int, int) TileOf(Vector3 p) => ((int)MathF.Floor(p.X / Tile), (int)MathF.Floor(p.Y / Tile));
         // A model that stands for others from further away (a LOD, a merged SLOD) goes when all of them are gone: the
@@ -155,9 +158,14 @@ static partial class Map3D
                     if (clearing.Hidden(arch, en.Position)) { nHidden++; continue; }          // hidden by our mods at run time
                     if (orphaned.Contains(en)) { nOrphan++; continue; }                       // stood for models that are gone
                 }
-                if (!meshes.TryGetValue(arch, out var ms)) meshes[arch] = ms = LoadMeshes(ix, arch, textures);
-                if (ms == null || ms.Count == 0) { noModel++; continue; }
                 var key = TileOf(root.Position);
+                if (only != null && (key.Item1 < only[0] || key.Item2 < only[1] || key.Item1 > only[2] || key.Item2 > only[3])) continue;
+                // game models our maps place (5000 trees and plants on Isla Neon alone): their lightest detail level, and not the small ones,
+                // which the HD cells have; in full they made one tile of 230 MB
+                bool lite = ours && !ix.OurModels.Contains(arch);
+                if (lite && ix.Archetypes.TryGetValue(arch, out var la) && la.BSRadius * en.Scale.X < 1.2f) { nSmall++; continue; }
+                if (!meshes.TryGetValue(arch, out var ms)) meshes[arch] = ms = LoadMeshes(ix, arch, textures, lite);
+                if (ms == null || ms.Count == 0) { noModel++; continue; }
                 if (!tiles.TryGetValue(key, out var t)) tiles[key] = t = new TileData();
                 t.Ents++;
                 if (layer == 1) nSlod++; else if (layer == 2) nNear++; else if (layer == 3) nUnder++; else nFar++;
@@ -199,7 +207,7 @@ static partial class Map3D
                 }
             }
         }
-        Console.WriteLine($"placed: {nSlod} SLOD1 + {nUnder} SLOD2-4 underlay + {nFar} always-drawn + {nNear} near LOD models ({nOurs} from our own packs), {noModel} without a model; {tiles.Count} tiles");
+        Console.WriteLine($"placed: {nSlod} SLOD1 + {nUnder} SLOD2-4 underlay + {nFar} always-drawn + {nNear} near LOD models ({nOurs} from our own packs), {noModel} without a model, {nSmall} small game props of our maps left to the HD cells; {tiles.Count} tiles");
         Console.WriteLine($"left out: {nSunk} sunk entities, {nHidden} hidden by our mods, {nOrphan} far models of nothing but those, {nClipped} triangles standing on our rebuilt sites or showing gone models");
 
         // ---- textures
@@ -300,14 +308,15 @@ static partial class Map3D
         : shader.Contains("alpha") || shader.Contains("cutout") || shader.Contains("cable") || shader.Contains("screendoor") ? "cut"
         : "";
 
-    static List<Mesh> LoadMeshes(Index ix, uint arch, Dictionary<string, (uint, uint, DrawableBase)> textures)
+    static List<Mesh> LoadMeshes(Index ix, uint arch, Dictionary<string, (uint, uint, DrawableBase)> textures, bool lite = false)
     {
         var d = LoadDrawable(ix, arch);
         if (d?.DrawableModels?.High == null) return null;
         ix.Archetypes.TryGetValue(arch, out var a);
         uint txd = a?.TextureDict ?? 0;
         var list = new List<Mesh>();
-        foreach (var model in d.DrawableModels.High)
+        var dm = d.DrawableModels; DrawableModel[] Any(DrawableModel[] m) => m != null && m.Any(x => x.Geometries?.Length > 0) ? m : null;
+        foreach (var model in lite ? Any(dm.Low) ?? Any(dm.Med) ?? dm.High : dm.High)
             foreach (var g in model.Geometries ?? Array.Empty<DrawableGeometry>())
             {
                 var vd = g.VertexData; var ixs = g.IndexBuffer?.Indices;
@@ -579,6 +588,7 @@ static partial class Map3D
     // a Brotli copy next to the file (quality 9, 16 MB window): the public address serves it to browsers that take br
     static long Brotli(string file)
     {
+        if (Environment.GetEnvironmentVariable("GODEYE_NO_BR") == "1") return 0;   // compressed later on a faster PC (tools/godeye-sat/brotli.mjs)
         var src = File.ReadAllBytes(file);
         var dst = new byte[System.IO.Compression.BrotliEncoder.GetMaxCompressedLength(src.Length)];
         if (!System.IO.Compression.BrotliEncoder.TryCompress(src, dst, out int n, 9, 24)) throw new Exception("brotli " + file);

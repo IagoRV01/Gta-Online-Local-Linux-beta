@@ -1,0 +1,6 @@
+// node brotli.mjs <dir> : writes <file>.br next to every .bin/.tex/.bc1 under dir that lacks one or is newer than it (level 9, like GodEyeMap)
+import { brotliCompress, constants as C } from "node:zlib"; import { readdirSync, readFileSync, statSync, writeFileSync, existsSync } from "node:fs"; import { join } from "node:path"; import { promisify } from "node:util";
+const br = promisify(brotliCompress), files = [], hd = (d) => { for (const e of readdirSync(d, { withFileTypes: true })) { const p = join(d, e.name); if (e.isDirectory()) { if (e.name !== "tex") hd(p); } else if (/\.(bin|tex)$/.test(p) && !(existsSync(p + ".br") && statSync(p + ".br").mtimeMs >= statSync(p).mtimeMs)) files.push(p); } };
+hd(process.argv[2]); let i = 0, a = 0, b = 0;   // hd/tex has no .br copies
+await Promise.all(Array.from({ length: 8 }, async () => { while (i < files.length) { const f = files[i++], s = readFileSync(f), o = await br(s, { params: { [C.BROTLI_PARAM_QUALITY]: 9, [C.BROTLI_PARAM_LGWIN]: 24, [C.BROTLI_PARAM_SIZE_HINT]: s.length } }); writeFileSync(f + ".br", o); a += s.length; b += o.length; } }));
+console.log(`${files.length} files: ${(a / 1048576).toFixed(0)} MB -> ${(b / 1048576).toFixed(0)} MB`);

@@ -37,6 +37,7 @@ static partial class Map3D
         public Dictionary<uint, RpfFileEntry> Ydrs = new(), Ydds = new(), Yfts = new(), Ytds = new();
         public Dictionary<uint, Archetype> Archetypes = new();
         public Dictionary<uint, uint> TxdParents = new();   // gtxd.meta: a texture dictionary's parent
+        public HashSet<uint> OurModels = new();              // the drawables those packs bring (the rest of what they place is the game's)
         public HashSet<string> Ours = new();                 // ymaps from the extra packs (our islands): drawn at full detail
         public Dictionary<string, string> Loose = new();     // loose .ymap files that replace the game's (patched copies)
         public string ClearFile;                             // a .json naming our ground models and the game models hidden on them (Map3DClear.cs)
@@ -59,7 +60,7 @@ static partial class Map3D
                     ix.Ymaps[n] = fe;
                     if (ours) ix.Ours.Add(n);
                 }
-                else if (n.EndsWith(".ydr")) ix.Ydrs[h()] = fe;
+                else if (n.EndsWith(".ydr")) { ix.Ydrs[h()] = fe; if (ours) ix.OurModels.Add(h()); }
                 else if (n.EndsWith(".ydd")) ix.Ydds[h()] = fe;
                 else if (n.EndsWith(".yft") && !n.EndsWith("_hi.yft")) ix.Yfts[h()] = fe;
                 else if (n.EndsWith(".ytd")) ix.Ytds[h()] = fe;
