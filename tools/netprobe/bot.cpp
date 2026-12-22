@@ -11,6 +11,7 @@
 //     12 m away and fires at it every BOT_SHOOTMS ms (default 2000), a hit (Damage, 25) with chance BOT_ACC % (default 50);
 //   - in a survival it fights each wave the host announces ("S|place|wave") for BOT_WAVEMS ms (default 20000), with a
 //     kill every few seconds, then reports the wave cleared (RaceProgress: kills, waves), so the host moves everyone on;
+//   - BOT_AUTOJOIN=0: joins only when invited (Gori's lobby invites, "jiv")
 //   - votes in the next-job screen (Gori's "njh" / "njv" messages) for the slot in BOT_VOTE (default 0), 4 s after the list;
 //   - prints the job states, its payouts (MoneyResult with requestId 0) and the messages it gets.
 // A file gobot-<name>.cmd next to it is read every second, one command a line, then emptied:
@@ -54,6 +55,8 @@ static long long Ms() {
 }
 
 int main(int argc, char **argv) {
+    uint32_t inviteJob = 0; long long inviteAt = 0, readyAt = 0; std::string readyTag, lobbyKey, lobbyTitle; uint32_t myJob = 0;   // Gori's job lobbies
+
     if (argc < 2) { std::printf("usage: gobot <server-ip> [port=4499] [name=Bot] [seconds=600]\n"); return 1; }
     const char *ip = argv[1];
     int port = argc > 2 ? std::atoi(argv[2]) : 4499;
@@ -185,7 +188,9 @@ int main(int argc, char **argv) {
                     std::printf("t=%.1fs jobs:", T());
                     for (auto &j : jl.jobs) std::printf(" [%u \"%s\" host %s members %u status %u kind %u]", j.id, j.title.c_str(), names[j.host].c_str(), j.members, j.status, j.kind);
                     std::printf("\n");
-                    if (ready && !joined && !wantJoin)
+                    myJob = 0;
+                    for (auto &j : jl.jobs) if (j.host == self) myJob = j.id;
+                    if (ready && !joined && !wantJoin && EnvInt("BOT_AUTOJOIN", 1))
                         for (auto &j : jl.jobs)
                             if (j.host != self && !done.count(j.id) && j.status <= kJobRunning) { wantJoin = j.id; joinedKind = j.kind; join(j.id); break; }
                 }
@@ -249,6 +254,15 @@ int main(int argc, char **argv) {
                     }
                     if (m.kind == "aptq" && homeProp >= 0 && std::atoi(m.text.c_str()) == homeOb) sendMsg(m.from, "apta", std::to_string(homeProp) + "|" + name);
                     if (m.kind == "buzz" && homeProp >= 0 && std::atoi(m.text.c_str()) == homeProp) { visitorId = m.from; letInAt = Ms() + 2000; }
+                    // Gori's job lobbies (Corona.inc): an invite is accepted after 3 s (BOT_INVITE=0 declines, 2 ignores), a kick leaves, READY comes 4 s after the ready page
+                    if (m.kind == "jiv") {
+                        int how = EnvInt("BOT_INVITE", 1);
+                        if (how == 0) sendMsg(m.from, "jir", tag + "|no");
+                        if (how == 1) { sendMsg(m.from, "jia", tag + "|"); inviteJob = (uint32_t)std::atoi(tag.c_str()); inviteAt = Ms() + 3000; }
+                    }
+                    if (m.kind == "jih" && myJob && (uint32_t)std::atoi(tag.c_str()) == myJob) sendMsg(m.from, "jii", tag + "|" + lobbyKey);   // our lobby's activity
+                    if (m.kind == "jik") { join(0); done.insert(joined); joined = 0; }
+                    if (m.kind == "jig") { readyTag = tag; readyAt = Ms() + 4000; }
                     if (m.kind == "njr") { voted.erase(tag); voteAt[tag] = Ms() + 4000; }
                     if (m.kind == "njd") std::printf("t=%.1fs the next job decided: %s\n", T(), m.text.c_str());
                 }
@@ -284,6 +298,8 @@ int main(int argc, char **argv) {
             enet_packet_destroy(ev.packet);
         }
         long long now = Ms();
+        if (inviteAt && now > inviteAt) { inviteAt = 0; wantJoin = inviteJob; join(inviteJob); sendMsg(0, "jih", std::to_string(inviteJob) + "|" + name); }
+        if (readyAt && now > readyAt) { readyAt = 0; sendMsg(0, "jio", readyTag + "|" + name + "|1"); }
         // the votes
         for (auto &[tag, at] : voteAt)
             if (at && now >= at && !voted.count(tag)) {
@@ -353,6 +369,14 @@ int main(int argc, char **argv) {
                     wire::Writer jw; Put(jw, JobOpenMsg{title, at, (uint32_t)pay, (uint8_t)kind}); send(jw, kChanEvents, true);
                     std::printf("t=%.1fs hosting \"%s\" (kind %d)\n", T(), title.c_str(), kind);
                 }
+                else if (c == "lobby") {   // lobby <key> <title>: hosts a job lobby (Corona.inc's key, "c,0,3") ; then: invite, ready, kick
+                    is >> lobbyKey; std::getline(is, lobbyTitle); if (!lobbyTitle.empty() && lobbyTitle[0] == ' ') lobbyTitle.erase(0, 1);
+                    Vec3 at = haveLead ? leadSt.pos : Vec3{};
+                    wire::Writer jw; Put(jw, JobOpenMsg{lobbyTitle, at, 6000, 0}); send(jw, kChanEvents, true);
+                }
+                else if (c == "invite") sendMsg(0, "jiv", std::to_string(myJob) + "|" + name + "|" + lobbyTitle + "|Contact Mission");
+                else if (c == "ready") { sendMsg(0, "jig", std::to_string(myJob) + "|45"); }
+                else if (c == "kick") sendMsg(0, "jik", std::to_string(myJob));
                 else if (c == "home") { is >> homeProp >> homeOb; }
                 else if (c == "drive") {
                     std::string model; is >> model >> stayAt.x >> stayAt.y >> stayAt.z; if (!(is >> carHeading)) carHeading = 0.f;

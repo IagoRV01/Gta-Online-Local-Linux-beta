@@ -950,15 +950,43 @@ entities nobody is near deleted.
     15 m above the nearest road (otherwise: the pavement by that road). Each move is logged
     (`mission: step N target ... -> ...`);
   - Simeon's showroom (Premium Deluxe Motorsport) doors are unlocked while YOU plays.
-- **The job lobby (corona)**, for contact missions, heists, races, Survival, Deathmatch and Arena War:
-  - the title and description over an aerial, blurred view of where it happens;
-  - left column: the settings page (difficulty; a race's laps, class and vehicle; Arena War's mode, theme, map,
-    lighting, vehicle, bots, time and traps; a deathmatch's time and weapons), then the invite page (Lobby Type Closed /
-    Open, Invite All Players, Play);
-  - middle: the players with HOST / JOINED and their rank; right: your character (name, rank, skill bars).
-  - Closed plays alone. Open opens a server job: a mission's own (kind 0), or the activity's lobby job (race,
-    deathmatch, survival, Arena War). The other players join from Jobs and see the same lobby, waiting for the host.
-    When it starts, a mission's members are moved to the host.
+- **The job lobby (corona)**, for contact missions, heists, races, Survival, Deathmatch and Arena War. Rewritten
+  2026-12-22: it is the game's own frontend now, the same pages GTA Online opens, no longer drawn by us.
+  - `CoronaFE.inc` is the engine: `FeShow(view)` opens `FE_MENU_VERSION_CORONA` (settings), `_CORONA_LOBBY`,
+    `_CORONA_INVITE_PLAYERS` or `_CORONA_RACE` and sends the rows with the calls of `fmmc_launcher.c`
+    (`SET_DATA_SLOT`, `SET_COLUMN_TITLE`...). The scripts light the rows and read the input themselves (`FeRead`). These
+    pages work without a network game. The player column of the invite page has the game's own "No players" message
+    over it: `FeOwnPlayers` hides it and shows ours.
+  - `Corona.inc` is the lobby: settings page with the details card (verified, type, players, rank, cash, area) → lobby
+    page (Matchmaking Open / Closed, Auto Invite, Invite Players, Joined Players with Kick, Play; players with HOST /
+    JOINED and rank; your character and skills) → ready page (45 s, everyone readies up; a race's is Online's vehicle
+    page, with your car on the start grid and your own colour) → launch into the job's session.
+  - `Coronas.inc` describes each activity (`RaceCorona`, `SvCorona`, `DmCorona`, `AwCorona`, `HeistCorona`,
+    `ContactCorona`); a key such as `c,0,3` or `r,cls,file` lets a member's game rebuild the host's card.
+  - Player messages (first field = job id): `jiv` invite, `jia` accepted, `jir` declined or busy, `jih` hello, `jii`
+    the activity's key, `jic` closed (1) / open (0), `jik` kicked, `jig` ready page (seconds), `jio` ready.
+  - An invite arrives in the feed with the host's face: E accepts for 30 s. After that it is in the phone's Job List, the
+    Interaction Menu's Jobs and the pause menu (Online > Jobs > Join Players). Quick Job (phone) or Quick Join (pause
+    menu) joins an open lobby of that kind, or hosts one.
+- **Jobs on the map** (`WorldJobs.inc`): races, survivals and deathmatches have their blip, the blue corona on the
+  ground and the 3D card (`MP_MISSION_NAME_FREEMODE`). E inside opens the lobby. Interaction Menu > Map Blip Options
+  hides each kind.
+- **Pause menu** (LocalOnline `online_ui.cpp` + `PauseOnline.inc`): YOU opens `FE_MENU_VERSION_MP_PAUSE`, GTA
+  Online's. The world goes on behind it. Its ONLINE tab runs Rockstar's `pausemenu_multiplayer`, which only has a message
+  for this game; ours hides the message and fills the tab (Jobs, Players, Options, Leave GTA Online). **Never terminate
+  that script: the menu holds on to it and the game goes down.**
+  Things learnt: the script shows its message every frame, so ours hides it every frame; hiding it dims the page, so
+  `SET_DIMMABLE(false)` while our lists have the focus (`MENU_SHIFT_DEPTH` lights and dims it); Esc on the tab is closed
+  by us. The menu draws its own copy of the character it is given (ours stays in
+  the world, so `FePedGone` deletes it). **Known fault:** that copy nearly always stands asleep, head down and unlit.
+  `SET_PAUSE_MENU_PED_LIGHTING` / `SLEEP_STATE` made no difference in any order tried: once after giving it as
+  fmmc_launcher.c does, repeated, before, off then on, after opening the pause menu first, or giving it twice. Animations on our ped do
+  not show. It does stand awake now and then (a whole lobby long) and the reason was not found.
+  A race that starts in the sky has its map corona on the nearest pavement, or none over the sea (`WorldJobPlace`).
+- **Test commands:** `corkey <key>` opens an activity's lobby (`c,0,3`, `r,0,4x4.xml`, `s,1`, `d,0`, `a,0`, `h,0,0`),
+  `corgo`, `corback`, `corsel n`, `corplay`, `wjob n` (in front of a job's corona), `feopen <menu version>`. The bot
+  (`tools/netprobe/bot.cpp`) accepts invites, readies up, and hosts: `lobby <key> <title>`, `invite`, `ready`, `kick`,
+  `close` in its command file.
 - **Contacts:** calling Gerald, Simeon, Lamar, Martin or Ron (or "Request Job" in their menu) works like Online. The
   call connects, then a Job Invite arrives in the feed with the contact's picture, for one of their jobs at your rank.
   Accepting it (E) opens the lobby.

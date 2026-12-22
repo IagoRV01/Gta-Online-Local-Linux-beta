@@ -3,6 +3,7 @@
 #pragma once
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace ui {
@@ -14,6 +15,9 @@ struct Item {
     std::function<void()> select;            // accept
     std::string help;                        // shown under the menu while selected
 };
+
+// the instructional buttons, bottom right: {control, label}, the first one rightmost
+void Buttons(const std::vector<std::pair<int, const char *>> &btns);
 
 class Menu {
 public:

@@ -237,7 +237,7 @@ static void NjClose(int slot, const std::string &hostName) {
         if (go) go();
         if (shared && othersGo && CoronaActive()) {   // the players who voted for it come along: the lobby opens for them
             CoronaSetLobby(1);
-            if (g_cor.jobOpen) { g_cor.page = CRP_INVITE; g_cor.sel = 2; }
+            if (g_cor.jobOpen) { g_cor.page = CRP_INVITE; g_cor.sel = 0; }
         }
         return;
     }

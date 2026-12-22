@@ -69,6 +69,8 @@ static void BuzzMessages() {
             RaceOtherResult(a);
         } else if (!kind.compare(0, 2, "aw")) {   // Arena War between players (ArenaWar.inc)
             AwMessage(from, kind, text);
+        } else if (!kind.compare(0, 2, "ji")) {   // job lobbies: invites, ready, kicks (Corona.inc)
+            CoronaMessage(from, kind, text);
         } else if (!kind.compare(0, 2, "nj")) {   // the next job vote's (NextJob.inc)
             NjMessage(from, kind, text);
         } else if ((kind == "buzzok" || kind == "buzzno") && from == g_buzz.waitingFor) {

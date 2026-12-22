@@ -4,6 +4,7 @@
 #include "engine/gta.h"
 #include "engine/shv.h"
 #include "game/devcmd.h"
+#include "ui/menu.h"
 
 namespace startup {
 
@@ -16,38 +17,47 @@ const float kOrbitRadius = 950.f, kOrbitHeight = 380.f;
 
 const char *kPortraits[] = {"CHAR_MICHAEL", "CHAR_FRANKLIN", "CHAR_TREVOR"};
 
-struct Card { float x; const char *title; Color band; };
-const float kCardY = 0.58f, kCardW = 0.30f, kCardH = 0.46f;
-const Card kCards[2] = {{0.335f, "STORY MODE", {46, 125, 50, 255}}, {0.665f, "LOCAL ONLINE", {41, 128, 214, 255}}};
+// The look of the game's own pause menu: title at the top left, a strip of tabs, and a column of the chosen one below
+struct Tab { float x; const char *title; };
+const float kLeftX = 0.162f, kFullW = 0.677f, kTabW = kFullW / 2 - 0.001f, kTabY = 0.216f, kTabH = 0.038f;
+const Tab kTabs[2] = {{kLeftX + kTabW / 2, "STORY MODE"}, {kLeftX + kFullW - kTabW / 2, "GTA ONLINE"}};
+const float kBodyY = 0.2415f, kBodyH = 0.46f;
+const Color kPanel{0, 0, 0, 190}, kTabOff{0, 0, 0, 205}, kTabOn{240, 240, 240, 255}, kInk{0, 0, 0, 255}, kStrip{93, 182, 229, 255};
 
 void Sprite(const char *dict, float x, float y, float h, int alpha) {
     if (!NB(N<int>(N_HAS_STREAMED_TEXTURE_DICT_LOADED, dict))) return;
     float w = h * 9.f / 16.f;   // square texture on a 16:9 screen
     N(N_DRAW_SPRITE, dict, dict, x, y, w, h, 0.f, 255, 255, 255, alpha, 0, 0);
 }
-
-void DrawCard(int i, bool selected, const Info &info, float pulse) {
-    const Card &c = kCards[i];
-    if (selected) Rect(c.x, kCardY, kCardW + 0.008f, kCardH + 0.014f, {255, 255, 255, (uint8_t)(170 + 60 * pulse)});
-    Rect(c.x, kCardY, kCardW, kCardH, {8, 8, 12, (uint8_t)(selected ? 235 : 190)});
-    float top = kCardY - kCardH / 2;
-    Rect(c.x, top + 0.045f, kCardW, 0.09f, selected ? c.band : Color{c.band.r, c.band.g, c.band.b, 150});
-    Text(c.title, c.x, top + 0.012f, 1.05f, kWhite, 0, 7);
-    float left = c.x - kCardW / 2 + 0.014f, wrap = c.x + kCardW / 2 - 0.014f;
-    if (i == 0) {
-        for (int k = 0; k < 3; ++k) Sprite(kPortraits[k], c.x + (k - 1) * 0.075f, top + 0.18f, 0.115f, selected ? 255 : 160);
-        Text("Michael, Franklin and Trevor.", left, top + 0.27f, 0.42f, kWhite, 1, 4, wrap);
-        Text("Continue your story save exactly where you left it.", left, top + 0.31f, 0.36f, kGrey, 1, 0, wrap);
+void Row(int i, const std::string &label, const std::string &value, bool on) {   // a row of the list, white while selected
+    const float h = 0.0345f, w = kFullW / 3 - 0.001f, x = kLeftX + w / 2, y = kBodyY + h / 2 + i * (h + 0.002f);
+    Rect(x, y, w, h, on ? kTabOn : kPanel);
+    Text(label, kLeftX + 0.005f, y - 0.0135f, 0.35f, on ? kInk : kWhite, 1, 0);
+    if (!value.empty()) Text(value, kLeftX + w - 0.005f, y - 0.0135f, 0.35f, on ? kInk : kWhite, 2, 0, kLeftX + w - 0.005f);
+}
+void DrawMenu(int sel, const Info &info) {
+    Text("Grand Theft Auto V", kLeftX - 0.001f, 0.108f, 0.95f, kWhite, 1, 4);
+    for (int i = 0; i < 2; ++i) {
+        bool on = i == sel;
+        Rect(kTabs[i].x, kTabY, kTabW, kTabH, on ? kTabOn : kTabOff);
+        if (on) Rect(kTabs[i].x, kTabY - kTabH / 2 - 0.003f, kTabW, 0.006f, kStrip);
+        Text(kTabs[i].title, kTabs[i].x, kTabY - 0.0135f, 0.35f, on ? kInk : kWhite, 0, 0);
+    }
+    const float px = kLeftX + kFullW / 3 + 0.0005f, pw = kFullW * 2 / 3 - 0.0005f, wrap = px + pw - 0.01f;
+    Rect(px + pw / 2, kBodyY + kBodyH / 2, pw, kBodyH, kPanel);
+    if (sel == 0) {
+        Row(0, "Play Story Mode", "", true);
+        for (int k = 0; k < 3; ++k) Sprite(kPortraits[k], px + pw / 2 + (k - 1) * 0.09f, kBodyY + 0.13f, 0.14f, 255);
+        Text("Michael, Franklin and Trevor", px + 0.01f, kBodyY + 0.24f, 0.6f, kWhite, 1, 4, wrap);
+        Text("Continue your story exactly where you left it.", px + 0.01f, kBodyY + 0.29f, 0.35f, kWhite, 1, 0, wrap);
     } else {
-        Sprite("CHAR_MULTIPLAYER", c.x, top + 0.18f, 0.115f, selected ? 255 : 160);
-        if (info.characterName.empty()) {
-            Text("Create your character.", left, top + 0.27f, 0.42f, kWhite, 1, 4, wrap);
-            Text("A fourth protagonist, saved on your own server.", left, top + 0.31f, 0.36f, kGrey, 1, 0, wrap);
-        } else {
-            Text("Continue as " + info.characterName, left, top + 0.27f, 0.42f, kWhite, 1, 4, wrap);
-            Text("Your freemode character. Michael, Franklin and Trevor stay untouched.", left, top + 0.31f, 0.36f, kGrey, 1, 0, wrap);
-        }
-        if (!info.serverText.empty()) Text(info.serverText, left, top + 0.39f, 0.3f, kAccent, 1, 0, wrap);
+        bool fresh = info.characterName.empty();
+        Row(0, fresh ? "Create Character" : "Play GTA Online", "", true);
+        if (!fresh) Row(1, "Character", info.characterName, false);
+        Sprite("CHAR_MULTIPLAYER", px + pw / 2, kBodyY + 0.13f, 0.14f, 255);
+        Text(fresh ? "Create your character" : info.characterName, px + 0.01f, kBodyY + 0.24f, 0.6f, kWhite, 1, 4, wrap);
+        Text(fresh ? "Make your own character and enter Los Santos. It is saved on your own server." : "Freeroam, Jobs, Races and Heists with the other players of your server.", px + 0.01f, kBodyY + 0.29f, 0.35f, kWhite, 1, 0, wrap);
+        if (!info.serverText.empty()) Text(info.serverText, px + 0.01f, kBodyY + kBodyH - 0.045f, 0.32f, kAccent, 1, 0, wrap);
     }
 }
 
@@ -73,7 +83,7 @@ Choice Run(const Info &info) {
     N(N_SET_FOCUS_POS_AND_VEL, kOrbitCentre.x, kOrbitCentre.y, kOrbitCentre.z, 0.f, 0.f, 0.f);
     LOGI("startup", "-", "start screen shown (character: %s)", info.characterName.empty() ? "none" : info.characterName.c_str());
 
-    int sel = 1;   // Local Online preselected
+    int sel = 1, lastSel = -1;   // Online preselected
     bool faded = false, done = false;
     Choice choice = Choice::LocalOnline;
     while (!done) {
@@ -92,11 +102,10 @@ Choice Run(const Info &info) {
         float mx = N<float>(N_GET_DISABLED_CONTROL_NORMAL, 0, 239), my = N<float>(N_GET_DISABLED_CONTROL_NORMAL, 0, 240);
         int hover = -1;
         for (int i = 0; i < 2; ++i)
-            if (std::fabs(mx - kCards[i].x) < kCardW / 2 && std::fabs(my - kCardY) < kCardH / 2) hover = i;
-        static float lastMx = -1, lastMy = -1;
-        if (hover >= 0 && (mx != lastMx || my != lastMy)) sel = hover;   // only follow the mouse when it moves
-        lastMx = mx; lastMy = my;
-        if (JustPressed(kAccept) || (hover >= 0 && JustPressed(237))) { choice = sel == 0 ? Choice::Story : Choice::LocalOnline; done = true; }
+            if (std::fabs(mx - kTabs[i].x) < kTabW / 2 && std::fabs(my - kTabY) < kTabH / 2) hover = i;
+        bool onRow = mx > kLeftX && mx < kLeftX + kFullW / 3 && my > kBodyY && my < kBodyY + 0.035f;   // the list's "Play" row
+        if (hover >= 0 && JustPressed(237)) sel = hover;
+        if (JustPressed(kAccept) || (onRow && JustPressed(237))) { choice = sel == 0 ? Choice::Story : Choice::LocalOnline; done = true; }
         std::string line;
         if (devcmd::NextFor("ui", line)) {
             if (line.find("story") != std::string::npos) { choice = Choice::Story; done = true; }
@@ -104,16 +113,10 @@ Choice Run(const Info &info) {
         }
 
         // draw
-        float pulse = 0.5f + 0.5f * std::sin((float)(GetTickCount64() - t0) / 300.f);
+        if (sel != lastSel) { if (lastSel >= 0) N(N_PLAY_SOUND_FRONTEND, -1, "NAV_LEFT_RIGHT", "HUD_FRONTEND_DEFAULT_SOUNDSET", 1); lastSel = sel; }
         Rect(0.5f, 0.5f, 1.f, 1.f, {0, 0, 0, 90});
-        Rect(0.5f, 0.06f, 1.f, 0.12f, {0, 0, 0, 160});
-        Text("grand theft auto v", 0.05f, 0.025f, 1.0f, kWhite, 1, 7);
-        Text("LOCAL ONLINE", 0.052f, 0.083f, 0.5f, kAccent, 1, 4);
-        Text("Choose how to play", 0.5f, 0.24f, 0.6f, kWhite, 0, 4);
-        DrawCard(0, sel == 0, info, pulse);
-        DrawCard(1, sel == 1, info, pulse);
-        Rect(0.5f, 0.93f, 1.f, 0.05f, {0, 0, 0, 150});
-        Text("LEFT / RIGHT  choose          ENTER / A  play          mouse  click a card", 0.5f, 0.915f, 0.36f, kWhite, 0, 0);
+        DrawMenu(sel, info);
+        ui::Buttons({{201, "Select"}, {190, "Next"}, {189, "Previous"}});
         Wait(0);
     }
 

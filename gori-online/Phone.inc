@@ -193,8 +193,8 @@ static void PhoneTick() {
             }
         }
         PhoneCallTick();
-        PhoneIntercept("appMPJobListNEW", [] { OpenMenuAt(M_HEISTS); });
-        PhoneIntercept("AppJIPMP", [] { OpenMenuAt(M_HEISTS); });
+        PhoneIntercept("appMPJobListNEW", [] { OpenMenuAt(M_JOBS); });   // Job List: the invites and the open Jobs
+        PhoneIntercept("AppJIPMP", [] { OpenMenuAt(M_QUICK); });   // Quick Job
         PhoneIntercept("appMPBossAgency", [] { OpenMenuAt(M_BIZ); });
     } else if (g_phoneOnline) {
         PhoneRestoreStory();

@@ -74,6 +74,11 @@ struct RaceRun {
     int payout = 0;
 };
 static RaceRun g_race;
+static std::vector<int> g_wjobBlips;   // WorldJobs.inc
+static bool g_wjobReset = false;   // the map options changed
+static int g_wjobsAt = -100000;
+static std::string g_raceMyVehicle;    // this racer's own choice in the lobby (Coronas.inc), for the race about to start
+static int g_raceMyColour = -1, g_raceColour = -1;
 static std::vector<RaceDef> g_raceList;   // headers (no props) of the files in GoriOnline\Races
 static int g_raceListAt = -100000, g_raceSelLaps = 3, g_raceSelVeh = 0, g_raceSelClass = 0;
 
@@ -204,33 +209,6 @@ static void RefreshRaceList() {
     }
     std::sort(g_raceList.begin(), g_raceList.end(), [](const RaceDef &a, const RaceDef &b) { return a.name < b.name; });
 }
-// the races on the map (GTA Online's race flag blip, short range) and "press E" at their start
-static std::vector<int> g_raceBlips;
-static int g_raceBlipsAt = -100000;
-static void RaceBlipsTick() {
-    bool want = YouActive() && g_race.phase == RP_NONE && Freemode();
-    if (!want) { for (int &b : g_raceBlips) RemoveBlip(b); g_raceBlips.clear(); return; }
-    if (g_raceBlips.empty() && Now() - g_raceBlipsAt > 30000) {
-        g_raceBlipsAt = Now();
-        RefreshRaceList();
-        for (const RaceDef &d : g_raceList) {
-            Vec3 t = d.trigger.x != 0.f ? d.trigger : d.grid[0].first;
-            g_raceBlips.push_back(CoordBlip(t, 315, 0, "Race: " + d.name, true));
-        }
-    }
-    if (g_menuOpen || g_mActive) return;
-    Vec3 p = Pos(Me());
-    for (int i = 0; i < (int)g_raceList.size(); ++i) {
-        const RaceDef &d = g_raceList[i];
-        Vec3 t = d.trigger.x != 0.f ? d.trigger : d.grid[0].first;
-        float dist = Dist(p, t);
-        if (dist < 40.f) Marker(t, 240, 200, 80);
-        if (dist > 4.f) continue;
-        Help("Press ~INPUT_CONTEXT~ to race ~y~" + d.name + "~s~.");
-        if (JustPressed(51)) { g_raceSelLaps = 3; g_raceSelVeh = 0; g_menuOpen = true; g_stack.clear(); Open((MenuId)RM_LIST); Open((MenuId)RM_RACE, i); }
-        break;
-    }
-}
 static std::string RaceTime(int ms) {
     if (ms < 0) ms = 0;
     char b[32]; std::snprintf(b, sizeof b, "%02d:%02d.%03d", ms / 60000, ms / 1000 % 60, ms % 1000);
@@ -349,6 +327,7 @@ static int RaceVehicleAt(const Vec3 &p, float h) {
     N(N_SET_MODEL_AS_NO_LONGER_NEEDED, m);
     if (!v) return 0;
     N(N_SET_ENTITY_AS_MISSION_ENTITY, v, 1, 1);
+    if (g_raceColour >= 0) N(N_SET_VEHICLE_COLOURS, v, g_raceColour, g_raceColour);
     N<int>(N_SET_VEHICLE_ON_GROUND_PROPERLY, v, 5.0f);
     N(N_SET_VEHICLE_ENGINE_ON, v, 1, 1, 0);
     N(N_SET_PED_INTO_VEHICLE, Me(), v, -1);
@@ -453,6 +432,7 @@ static void RaceBegin(int startsInMs) {
     r.cp = 0; r.finishMs = 0;
     g_raceOthers.clear();
     r.lapStart = 0; r.lapBest = 0; r.pb = RacePb(r);
+    if (!g_raceMyVehicle.empty()) { r.startVehicle = g_raceMyVehicle; g_raceColour = g_raceMyColour; g_raceMyVehicle.clear(); }   // chosen in the lobby
     r.vehicle = r.startVehicle.empty() ? r.vehicle : r.startVehicle;   // transforms start over
     r.phase = RP_COUNTDOWN;
     r.payout = RacePayout(r);
@@ -511,7 +491,7 @@ static void RaceHostOnline(const std::string &file, int laps, const std::string 
     std::string cfg = "R|" + file + "|" + std::to_string(g_race.laps) + "|" + g_race.vehicle + "|" + RaceOptsText(g_race.opts) + "|" + std::to_string(g_race.total);
     Wait(300);
     if (LO().jobUpdate) LO().jobUpdate(COOP_LOBBY, 0, t.x, t.y, t.z, cfg.c_str());
-    Notify("Race lobby open: other players can join from ~b~Jobs~s~. Start it from the ~b~Races~s~ menu.");
+    if (!CoronaActive()) Notify("Race lobby open: other players can join from ~b~Jobs~s~. Start it from the ~b~Races~s~ menu.");
 }
 static void RaceHostStart() {
     if (!g_race.host || g_race.phase != RP_LOBBY || !LO().jobUpdate) return;
@@ -662,7 +642,6 @@ static void CreatorTick();
 static bool CreatorOn();
 static void RaceTick() {
     CreatorTick();
-    if (!CreatorOn()) RaceBlipsTick();
     RaceFollowJob();
     RaceRun &r = g_race;
     if (r.phase == RP_NONE || r.phase == RP_LOBBY) return;
@@ -919,9 +898,9 @@ static void CreatorSave() {
     x += XmlVecOut("Trigger", g_cr.grid[0].first, "  ") + "  <Name>" + name + "</Name>\n  <Description>" + desc + "</Description>\n</Race>\n";
     std::string path = g_dir + "GoriOnline\\Races\\" + name + ".xml";
     if (!WriteUtf8File(path, x)) { Notify("~r~Could not save the race."); return; }
-    g_raceListAt = -100000; g_raceBlipsAt = -100000;
-    for (int &b : g_raceBlips) RemoveBlip(b);
-    g_raceBlips.clear();
+    g_raceListAt = -100000; g_wjobsAt = -100000;
+    for (int &b : g_wjobBlips) RemoveBlip(b);   // the map's jobs again, with the new race (WorldJobs.inc)
+    g_wjobBlips.clear();
     Notify("~g~Race saved:~s~ " + name + " (" + std::to_string(g_cr.cps.size()) + " checkpoints). It is in ~b~Races~s~ now.");
     Log("creator: saved %s (%d cps, %d props, %d transforms, %s)", path.c_str(), (int)g_cr.cps.size(), (int)g_cr.props.size(), (int)g_cr.transforms.size(), veh.c_str());
 }

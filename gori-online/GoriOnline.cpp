@@ -586,6 +586,7 @@ static std::vector<std::string> g_props;       // owned property names
 static std::string g_spawnProp;
 static int g_rp = 0, g_snacks[3] = {5, 2, 1}, g_char = 1, g_playMin = 0, g_heistReadyAt = 0;
 static bool g_starter = false, g_optMpMap = true, g_optIsland = true;
+static int g_hideJobs = 0;   // Map Blip Options > Jobs: bit 0 races, 1 survivals, 2 deathmatches hidden on the map
 struct BizState { std::string prop; float supplies = 0.f, stock = 0.f; int safe = 0; };
 static std::vector<BizState> g_biz;
 static const int NHEISTS = 8;
@@ -627,6 +628,7 @@ static std::string Serialize() {
     if (!g_yachtName.empty()) out += "yachtname=" + g_yachtName + "\n";
     for (auto &c : g_cust) out += "cust=" + c.first + "|" + std::to_string(c.second) + "\n";
     for (int i = 0; i < NHEISTS; ++i) if (g_heistStage[i]) out += "heist=" + std::to_string(i) + "|" + std::to_string(g_heistStage[i]) + "\n";
+    if (g_hideJobs) out += "hidejobs=" + std::to_string(g_hideJobs) + "\n";
     if (g_heistCuts) out += "heistcuts=" + std::to_string(g_heistCuts) + "\n";
     if (g_heistCutsX) out += "heistcutsx=" + std::to_string(g_heistCutsX) + "\n";
     if (g_ha.first || g_ha.next || g_ha.broken || g_ha.dead || g_ha.crewBroken || g_ha.crewSet)
@@ -674,6 +676,7 @@ static void LoadText(const std::string &text) {
         else if (k == "heistcd") g_heistReadyAt = std::atoi(v.c_str());
         else if (k == "mpmap") g_optMpMap = v != "0";
         else if (k == "island") g_optIsland = v != "0";
+        else if (k == "hidejobs") g_hideJobs = std::atoi(v.c_str()) & 7;
         else if (k == "besttrial") g_bestTrial = std::atoi(v.c_str());
         else if (k == "chips") g_chips = std::atoi(v.c_str());
         else if (k == "cust") {
@@ -768,6 +771,7 @@ struct LocalOnlineApi {
     void (*setHomeRespawn)(float, float, float, float, int) = nullptr;
     int (*lastRespawnKind)() = nullptr;                                 // API v17: 0 a hospital, 1 a job's point, 2 the spawn location   // API v17: where a freemode death respawns you (inside = 1: we put you in)
     unsigned (*lastVehicleAttacker)(int) = nullptr;   // API v14: the player whose weapons last damaged the vehicle you drive
+    void (*exitToStory)() = nullptr;                  // API v18: Leave GTA Online
     int (*apiVersion)() = nullptr;                    // (v15: RaceProgress finish -1 = only watching a scored event)
     int (*getPlayerPed)(unsigned) = nullptr;   // API v12: another player's puppet ped, the puppets held still for a cutscene
     void (*holdPuppets)(int) = nullptr;
@@ -822,6 +826,7 @@ static LocalOnlineApi &LO() {
             api.lastRespawnKind = (int (*)())GetProcAddress(h, "LocalOnline_LastRespawnKind");
             if (!api.setRespawnPoint || !api.respawnCount) api.setRespawnPoint = nullptr, api.respawnCount = nullptr;
             api.lastVehicleAttacker = (unsigned (*)(int))GetProcAddress(h, "LocalOnline_LastVehicleAttacker");
+            api.exitToStory = (void (*)())GetProcAddress(h, "LocalOnline_ExitToStory");
             api.apiVersion = (int (*)())GetProcAddress(h, "LocalOnline_ApiVersion");
             api.getPlayerPed = (int (*)(unsigned))GetProcAddress(h, "LocalOnline_GetPlayerPed");
             api.holdPuppets = (void (*)(int))GetProcAddress(h, "LocalOnline_HoldPuppets");
@@ -4036,7 +4041,7 @@ static void StartParty() {
 struct Item { std::string label, right, desc; std::function<void()> act; std::function<void()> hover = nullptr;   // hover: runs when the row gets selected (shop previews)
               std::function<void(int)> cycle = nullptr; };                                                            // left / right on a "< value >" row
 enum MenuId { M_MAIN, M_INV, M_VEH, M_SELL, M_SITES, M_SITE, M_SITECLASS, M_REALESTATE, M_PTYPE, M_MYPROPS, M_PROP, M_BIZ, M_BIZONE,
-              M_HEISTS, M_ISLAND, M_SERVICES, M_OPTIONS, M_JOBS, M_STYLE, M_ACTIVITIES, M_PROPHUB };
+              M_HEISTS, M_ISLAND, M_SERVICES, M_OPTIONS, M_JOBS, M_QUICK, M_BLIPS, M_HIDEJOBS, M_STYLE, M_ACTIVITIES, M_PROPHUB };
 struct Frame { MenuId id; int param; int sel; };
 static std::vector<Frame> g_stack;
 static volatile bool g_wantMenu = false, g_wantSell = false;
@@ -4227,6 +4232,7 @@ static void MenuButtons() {   // Select / Back, bottom right
     N(N_DRAW_SCALEFORM_MOVIE_FULLSCREEN, g_ibtn, 255, 255, 255, 255, 0);
 }
 // the activities' lobbies (Coronas.inc, after every activity)
+static bool CoronaActive();
 static void OpenRaceCorona(int idx);
 static void OpenSvCorona(int loc);
 static void OpenDmCorona(int arena);
@@ -4245,6 +4251,7 @@ static void NextJobArena(int mode, bool shared, bool host);
 #include "Races.inc"
 #include "AcidLab.inc"
 #include "Deathmatch.inc"
+#include "CoronaFE.inc"   // the game's own lobby menu
 #include "Corona.inc"
 #include "ContactMissions.inc"
 #include "Survival.inc"
@@ -4310,6 +4317,8 @@ static bool InActivity() {
            (g_sv.phase != SVP_NONE && g_sv.phase != SVP_LOBBY) || (g_dm.phase != DP_NONE && g_dm.phase != DP_LOBBY);
 }
 #include "JobSession.inc"   // a job is played in its own session: no freemode on the map, Online's transition in and out
+#include "PauseOnline.inc"   // the ONLINE tab of the pause menu
+#include "WorldJobs.inc"   // the jobs on the map: blip, corona, card
 static void TogglePassive() {
     if (!g_passive && InActivity()) { Notify("~r~Passive Mode is not available during a job."); return; }
     if (Now() - g_passiveAt < 5000) { Notify("Wait a moment before changing Passive Mode again."); return; }
@@ -4421,6 +4430,7 @@ static void BuildMenu(const Frame &f, std::string &title, std::string &sub, std:
                                  [](int d) { g_hlSel += d; }});
             }
         }
+        items.push_back({"Map Blip Options", ">", "Choose which blips are shown on the map and radar.", [] { Open(M_BLIPS); }});
         items.push_back({"Preferences", ">", "Online map and other settings.", [] { Open(M_OPTIONS); }});
         items.push_back({g_passive ? "Disable Passive Mode" : "Enable Passive Mode", "",
                          g_passive ? "Turn passive mode off: you can attack and be attacked by other players again." :
@@ -4699,11 +4709,38 @@ static void BuildMenu(const Frame &f, std::string &title, std::string &sub, std:
         }});
         if (Owns("Kosatka")) items.push_back({"Kosatka: Travel to Cayo Perico", "", "Drops you at the Cayo Perico airstrip.", [] { CloseMenu(); TravelCayo(4494.f, -4525.f, 4.4f, 290.f, nullptr); }});
         break;
+    case M_BLIPS:
+        title = "Map Blip Options"; sub = "MAP BLIP OPTIONS";
+        items.push_back({"Jobs", ">", "Show or hide the Jobs on the map.", [] { Open(M_HIDEJOBS); }});
+        break;
+    case M_HIDEJOBS: {
+        title = "Hide Jobs"; sub = "HIDE JOBS";
+        auto change = [](int bits) { g_hideJobs = bits; g_wjobReset = true; Save(); };
+        items.push_back({"All Jobs", g_hideJobs == 7 ? "Hide" : g_hideJobs ? "Custom" : "Show", "Show or hide all the Jobs on the map.", [change] { change(g_hideJobs == 7 ? 0 : 7); }, nullptr, [change](int) { change(g_hideJobs == 7 ? 0 : 7); }});
+        const char *names[] = {"Races", "Survivals", "Deathmatches"};
+        for (int i = 0; i < 3; ++i)
+            items.push_back({names[i], g_hideJobs >> i & 1 ? "Hide" : "Show", std::string("Show or hide the ") + names[i] + " on the map.", [change, i] { change(g_hideJobs ^ (1 << i)); }, nullptr, [change, i](int) { change(g_hideJobs ^ (1 << i)); }});
+        break;
+    }
+    case M_QUICK:   // the phone's Quick Job app
+        title = "Quick Job"; sub = "JOB TYPE";
+        items.push_back({"Random Job", "", "Join any open Job, or host one.", [] { CloseMenu(); PoQuick(-1); }});
+        items.push_back({"Mission", "", "Join an open Mission, or host one.", [] { CloseMenu(); PoQuick(0); }});
+        items.push_back({"Race", "", "Join an open Race, or host one.", [] { CloseMenu(); PoQuick(1); }});
+        items.push_back({"Survival", "", "Join an open Survival, or host one.", [] { CloseMenu(); PoQuick(3); }});
+        items.push_back({"Deathmatch", "", "Join an open Deathmatch, or host one.", [] { CloseMenu(); PoQuick(2); }});
+        break;
     case M_JOBS: {
         title = "Jobs"; sub = "CO-OP JOBS";
         bool member = g_coop.id && !g_coop.hosting && g_coop.host != "you" && g_coop.status <= COOP_RUNNING;
         if (member) items.push_back({"Leave Job", "", "Stop following " + g_coop.host + "'s job (no payout).", [] { CoopJoin(0); CloseMenu(); }});
+        for (const CorInvite &v : g_corInvites)
+            items.push_back({v.title, "Invite", v.host + " invited you to this " + v.type + ".", [v] { CoronaAccept(v); }});
         for (const CoopJob &j : g_coopJobs) {
+            if (j.host != "you" && g_coop.id != j.id && CoronaHidden(j.id)) continue;   // a closed lobby
+            bool invited = false;
+            for (const CorInvite &v : g_corInvites) if (v.job == j.id) invited = true;
+            if (invited) continue;
             std::string state = j.status == COOP_LOBBY ? "starting" : "in progress";
             std::string players = std::to_string(j.members + 1) + (j.members ? " players" : " player");
             if (j.host == "you") { items.push_back({j.title, "Hosting", "Your job: " + players + ", " + state + ". Members follow your objective.", nullptr}); continue; }
@@ -5097,7 +5134,7 @@ static void CommandTick() {
         auto a = Split(l, ' ');
         std::string rest = l.size() > a[0].size() ? l.substr(a[0].size() + 1) : "";
         auto F = [&](size_t i) { return i < a.size() ? (float)std::atof(a[i].c_str()) : 0.f; };
-        if (SfDebugCommand(a)) {}
+        if (SfDebugCommand(a) || FeDebugCommand(a)) {}
         else if (a[0] == "tp") Teleport(F(1), F(2), F(3), F(4));
         else if (a[0] == "island") IslandArrive(ISLAND_SPAWN[0], ISLAND_SPAWN[1], ISLAND_SPAWN[2], ISLAND_SPAWN[3]);
         else if (a[0] == "propinfo") BuzzPropInfo(rest);
@@ -5390,9 +5427,14 @@ static void CommandTick() {
         else if (a[0] == "die") { N(N_SET_ENTITY_INVINCIBLE, Me(), 0); N(N_SET_ENTITY_HEALTH, Me(), 0, 0, 0); }   // die: the character dies, to see the respawn (test)
         else if (a[0] == "mauto" && a.size() > 1) { g_mAuto = a[1] == "1"; Log("mauto %d", g_mAuto ? 1 : 0); }   // mauto 1|0: missions play themselves and end unpaid (test)
         else if (a[0] == "cutdbg") g_cutDebug = a.size() > 1 && a[1] == "0" ? 0 : 1;   // cutdbg [0]: log the roles while a heist scene plays (test)
-        else if (a[0] == "corlobby" && a.size() > 1) { if (CoronaActive()) { g_cor.page = CRP_INVITE; g_cor.sel = 2; CoronaSetLobby(std::atoi(a[1].c_str())); Log("corlobby: job open %d", (int)g_cor.jobOpen); } }   // corlobby 1|0: the lobby open to the session (test)
+        else if (a[0] == "corlobby" && a.size() > 1) { if (CoronaActive()) { g_cor.page = CRP_INVITE; g_cor.sel = 0; CoronaSetLobby(std::atoi(a[1].c_str())); Log("corlobby: job open %d", (int)g_cor.jobOpen); } }   // corlobby 1|0: the lobby open to the session (test)
         else if (a[0] == "hbready") { g_heistReadyAt = 0; Save(); Log("hbready: no cooldown"); }   // hbready: Lester's cooldown after a finale cleared (test)
         else if (a[0] == "cmcor" && a.size() > 2) { int c = std::atoi(a[1].c_str()) % NCONTACTS; OpenCorona(ContactCorona(c, std::min(std::atoi(a[2].c_str()), CONTACTS[c].count - 1))); }   // cmcor <contact> <mission>: its lobby (test)
+        else if (a[0] == "corsel" && a.size() > 1) { if (CoronaActive()) { g_cor.sel = std::atoi(a[1].c_str()); Log("corsel: %d of %d", g_cor.sel, (int)g_corActs.size()); } }   // corsel n: the lobby's row n; corgo: Select; corback: Back (test)
+        else if (a[0] == "corkey" && a.size() > 1) { CoronaDef d; if (CoronaFromKey(rest, d)) OpenCorona(d); else Log("corkey: no activity for %s", rest.c_str()); }   // corkey c,0,3 | r,0,Bus Race.xml | s,1 | d,0 | a,0 | h,0,0: its lobby (test)
+        else if (a[0] == "wjob" && a.size() > 1) { WorldJobsList(); int i = std::atoi(a[1].c_str()); if (i >= 0 && i < (int)g_wjobs.size()) { Log("wjob %d of %d: %s, %s", i, (int)g_wjobs.size(), g_wjobs[i].type.c_str(), g_wjobs[i].name.c_str()); Teleport(g_wjobs[i].at.x, g_wjobs[i].at.y - 7.f, g_wjobs[i].at.z, 0.f); } }   // wjob n: in front of a job's corona (test)
+        else if (a[0] == "corgo") { if (CoronaActive()) CoronaSelect(); }
+        else if (a[0] == "corback") { if (CoronaActive()) CoronaBack(); }
         else if (a[0] == "corplay") { if (CoronaActive()) CoronaPlay(); }   // corplay: the lobby's Play (test)
         else if (a[0] == "hbscenes" && a.size() > 1) g_heistScenes = a[1] == "1";   // hbscenes 0|1: the end scenes of heist jobs (test)
         else if (a[0] == "cutw" && a.size() > 1) PlayCut(a[1].c_str(), a.size() > 2 ? std::atoi(a[2].c_str()) : 4, true, true);   // cutw <name> [roles]: a heist scene where it was made (test)
@@ -6512,6 +6554,8 @@ static void ScriptMain() {
         }
         CoronaTick();
         NextJobTick();
+        WorldJobsTick();
+        PauseOnlineTick();
         if (Freemode()) ContactInviteTick();
         if (CoronaActive() || NjActive()) { g_wantMenu = false; g_backSince = 0x3fffffff; if (g_menuOpen) CloseMenu(); }   // the lobby has the screen
         // Controller: hold Back/Select like Online's interaction menu
@@ -6555,7 +6599,7 @@ static void ScriptMain() {
         PhoneTick();
         if (fm) { SpecialVehiclesTick(); ShopsTick(); ModShopTick(); }
         InternetTick();
-        SfDebugTick();
+        SfDebugTick(); FeDebugTick();
         BizAppTick();
         TrafficTick();
         if (fm) { KnowayTick(); Events(); SellCars(); }

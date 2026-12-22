@@ -52,8 +52,10 @@ static void JobSkyUp() {
 static void JobSkyDown() {
     if (!g_jobSky) { N(N_DO_SCREEN_FADE_IN, 500); return; }
     if (NB(N<int>(N_IS_SCREEN_FADED_OUT))) N(N_DO_SCREEN_FADE_IN, 0);
+    N(N_SET_GAMEPLAY_CAM_RELATIVE_HEADING, 0.f); N(N_SET_GAMEPLAY_CAM_RELATIVE_PITCH, 0.f, 1.f);   // behind you, level: not as it was left before the job
     N(N_SWITCH_TO_MULTI_SECONDPART, Me());
     for (int i = 0; i < 240 && NB(N<int>(N_IS_PLAYER_SWITCH_IN_PROGRESS)); ++i) Wait(50);
+    N(N_SET_GAMEPLAY_CAM_RELATIVE_PITCH, 0.f, 1.f);
     g_jobSky = false;
 }
 // every frame, before the other modules: a job that started without JobSkyUp (a mission, a member following the
@@ -68,14 +70,6 @@ static bool Freemode() { return !g_jobOn; }   // the freemode modules run
 
 // ---- GTA Online's end-of-job screen (MP_CELEBRATION and its background / foreground movies): the result (the position,
 // or passed / failed), the time, the RP with the rank bar and the cash, one after another, then the job's own results
-struct CelArg { int t; int i; float f; std::string s; };   // t: 0 int, 1 float, 2 bool, 3 string
-static CelArg CelI(int v) { return {0, v, 0.f, ""}; }
-static CelArg CelF(float v) { return {1, 0, v, ""}; }
-static CelArg CelB(bool v) { return {2, v ? 1 : 0, 0.f, ""}; }
-static CelArg CelS(const std::string &v) { return {3, 0, 0.f, v}; }
-static CelArg CelL(const std::string &label) { return {3, 0, 0.f, label}; }   // a game text label: its name, the movie looks it up (as Online passes them)
-static CelArg CelText(const std::string &label, const std::string &sub = "", int n = -1) { return {sub.empty() ? (n >= 0 ? 6 : 4) : 5, n, 0.f, label + (sub.empty() ? "" : "\n" + sub)}; }   // a text command: a label, with its ~a~ or its number
-static CelArg CelRaw(const std::string &t) { return {5, 0, 0.f, "STRING\n" + t}; }
 static struct { int mv[3] = {0, 0, 0}; int until = 0; bool on = false; } g_cel;
 static void CelCall(const char *method, const std::vector<CelArg> &args) {   // the same call on all three movies, as Online does
     for (int m : g_cel.mv) {

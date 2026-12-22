@@ -119,7 +119,7 @@ static void DmHost(int arena, int minutes, int loadout) {
     std::string cfg = "D|" + std::to_string(arena) + "|" + std::to_string(minutes) + "|" + std::to_string(loadout);
     Wait(300);
     if (LO().jobUpdate) LO().jobUpdate(COOP_LOBBY, 0, a.x, a.y, a.z, cfg.c_str());
-    Notify("Deathmatch lobby open: other players join from ~b~Jobs~s~. Start it from the ~b~Deathmatch~s~ menu.");
+    if (!CoronaActive()) Notify("Deathmatch lobby open: other players join from ~b~Jobs~s~. Start it from the ~b~Deathmatch~s~ menu.");
 }
 static void DmHostStart() {
     if (!g_dm.host || g_dm.phase != DP_LOBBY || !LO().jobUpdate) return;

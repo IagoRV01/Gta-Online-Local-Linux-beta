@@ -2107,7 +2107,7 @@ static void AwStart(bool online) {
     g_aw.phase = AWP_LOBBY;
     Wait(300);
     if (LO().jobUpdate) LO().jobUpdate(COOP_LOBBY, 0, -376.f, -1862.f, 20.f, AwText().c_str());
-    Notify("Arena War lobby open: other players join from ~b~Jobs~s~. Start it from the ~b~Arena War~s~ menu.");
+    if (!CoronaActive()) Notify("Arena War lobby open: other players join from ~b~Jobs~s~. Start it from the ~b~Arena War~s~ menu.");
 }
 static void AwHostStart() {
     if (!g_aw.host || g_aw.phase != AWP_LOBBY || !LO().jobUpdate) return;

@@ -381,10 +381,11 @@ static CoronaDef ContactCorona(int c, int i) {
     std::string brief = cm.text;
     size_t q = brief.find('"');
     if (q != std::string::npos) brief = brief.substr(q + 1, brief.size() - q - 2);   // the contact's line, without "Name: "
-    d.desc = std::string(CONTACTS[c].name) + ": " + brief + "  Rank " + std::to_string(cm.rank) + ", " + Money(cm.pay) + ". 1-" + std::to_string(cm.players) + (cm.players == 1 ? " player." : " players.");
+    d.desc = std::string(CONTACTS[c].name) + ": " + brief ;
     d.theme = 0; d.maxPlayers = cm.players; d.payout = cm.pay;
     d.at = V3(cm.x, cm.y, cm.z);
     d.opts.push_back({"Difficulty", {"Easy", "Normal", "Hard"}, 1, "Easy: fewer enemies, less pay. Hard: more of them, more pay."});
+    d.key = "c," + std::to_string(c) + "," + std::to_string(i); d.type = "Contact Mission"; d.icon = 0; d.rank = cm.rank;
     d.onPlay = [c, i](const std::vector<int> &sel) { StartContactMission(c, i, sel.empty() ? 1 : sel[0]); };
     return d;
 }

@@ -280,7 +280,7 @@ static void SvHost(int loc, bool solo) {
     g_sv.phase = SVP_LOBBY;
     Wait(300);
     if (LO().jobUpdate) LO().jobUpdate(COOP_LOBBY, 0, l.x, l.y, l.z, SvText(0).c_str());
-    Notify("Survival lobby open: other players join from ~b~Jobs~s~. Start it from the ~b~Survival~s~ menu.");
+    if (!CoronaActive()) Notify("Survival lobby open: other players join from ~b~Jobs~s~. Start it from the ~b~Survival~s~ menu.");
 }
 static void SvHostStart() {
     if (!g_sv.host || g_sv.phase != SVP_LOBBY || !LO().jobUpdate) return;

@@ -131,7 +131,7 @@ extern "C" __declspec(dllexport) void LocalOnline_RaceProgress(int checkpoints, 
     jobs::RaceProgress((uint16_t)(checkpoints < 0 ? 0 : checkpoints), finishMs == -1 ? proto::kJobWatching : finishMs > 0 ? (uint32_t)finishMs : 0);
 }
 extern "C" __declspec(dllexport) int LocalOnline_GetRaceStandings(char *buf, int cap) { return CopyOut(jobs::StandingsText(), buf, cap); }
-extern "C" __declspec(dllexport) int LocalOnline_ApiVersion() { return 17; }
+extern "C" __declspec(dllexport) int LocalOnline_ApiVersion() { return 18; }
 // API v17: Gori's spawn location: a freemode death respawns YOU there, not at a hospital (x = y = 0: none). inside = 1:
 // the caller takes the player into that home right after (the screen stays black until it fades in, 12 s at most).
 extern "C" __declspec(dllexport) int LocalOnline_LastRespawnKind() { return session::LastRespawnKind(); }   // v17: 0 hospital, 1 job, 2 spawn location
@@ -161,6 +161,8 @@ extern "C" __declspec(dllexport) int LocalOnline_GetPlayers(char *buf, int cap) 
 extern "C" __declspec(dllexport) unsigned LocalOnline_GetSession() { return remote::MySession(); }
 extern "C" __declspec(dllexport) int LocalOnline_GetPlayerName(char *buf, int cap) { return CopyOut(session::DisplayName(), buf, cap); }
 extern "C" __declspec(dllexport) void LocalOnline_HighlightPlayer(unsigned netId, int ms) { remote::Highlight((uint16_t)netId, ms); }
+// API v18: "Leave GTA Online" from the pause menu: saves and goes back to the story character
+extern "C" __declspec(dllexport) void LocalOnline_ExitToStory() { devcmd::PushFront("exit"); }
 extern "C" __declspec(dllexport) bool LocalOnline_IsYouActive() { return session::InYou(); }
 extern "C" __declspec(dllexport) long long LocalOnline_GetMoney() { return session::Money(); }
 extern "C" __declspec(dllexport) bool LocalOnline_AddMoney(long long delta, const char *reason) { return session::AddMoney(delta, reason); }

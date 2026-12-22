@@ -50,8 +50,8 @@ No Rockstar servers, no Internet and no third-party accounts: everything lives o
 
 | Part | What it does |
 |---|---|
-| `LocalOnline.asi` | *Story Mode / Local Online* start screen, freemode character creator, player and vehicle sync, server-checked PvP, Maze Bank, the Online HUD, garage, co-op jobs. Menu: **F10**. |
-| `GoriOnline.asi` | Online's interaction menu (**M**, or hold *Back/Select* on a controller): properties and businesses, heists, contact missions, races (and a race creator), deathmatch, Survival, The First Dose / The Last Dose and the Acid Lab, LS Customs, Ammu-Nation, special vehicles, yacht, casino, the Online Internet and phone. |
+| `LocalOnline.asi` | *Story Mode / GTA Online* start screen, GTA Online's own pause menu, freemode character creator, player and vehicle sync, server-checked PvP, Maze Bank, the Online HUD, garage, co-op jobs. Menu: **F10**. |
+| `GoriOnline.asi` | Online's interaction menu (**M**, or hold *Back/Select* on a controller) and pause menu tab, the job lobbies on the game's own Online screens (settings, invites, players, ready page) with a session per job, jobs on the map, properties and businesses, heists, contact missions, races (and a race creator), deathmatch, Survival, The First Dose / The Last Dose and the Acid Lab, LS Customs, Ammu-Nation, special vehicles, yacht, casino, the Online Internet and phone. |
 | `LocalOnlineServer.exe` | The authoritative server: accounts, characters, an economy with anti-cheat limits, jobs, races, deathmatch, Survival, shared time and weather, and the groups of players that share their NPCs, traffic and trains. |
 | `netprobe.exe` | A test client without GTA, to check that the network reaches the server. |
 | `godeye/` | **GodEye**, the web app for watching and playing from a browser (below). |

@@ -1,15 +1,51 @@
 // ---------------------------------------------------------------- every activity starts from its lobby (Corona.inc)
 // Races, Survival, Deathmatch, Arena War and the heists: the activity's own settings on the settings page; Closed
-// plays alone, Open opens the activity's own lobby job (the other players join from Jobs), Play starts it.
+// is for invited players only, Open shows in everyone's Jobs. A definition is built from its key, so that a member's screen
+// shows the same activity as the host's (CoronaFromKey).
 
 // ---- races: laps, vehicle class, vehicle
-static void OpenRaceCorona(int idx) {
-    if (idx < 0 || idx >= (int)g_raceList.size()) return;
+struct RaceColour { const char *name; int id; };
+static const RaceColour RACE_COLOURS[] = {{"Default", -1}, {"Black", 0}, {"Graphite", 1}, {"Silver", 4}, {"Ice White", 111}, {"Red", 27}, {"Candy Red", 35}, {"Orange", 38}, {"Gold", 99},
+                                          {"Race Yellow", 89}, {"Lime Green", 92}, {"Racing Green", 50}, {"Ultra Blue", 70}, {"Galaxy Blue", 61}, {"Purple", 71}, {"Hot Pink", 135}};
+static const int NRACE_COLOURS = (int)(sizeof RACE_COLOURS / sizeof *RACE_COLOURS);
+static std::vector<std::string> RaceClassVehicles(int idx, int cls) {
+    std::vector<std::string> v;
+    if (cls <= 0 || cls >= NRACE_CLASSES) v = g_raceList[idx].vehicles; else for (const char *m : RACE_CLASSES[cls].models) v.push_back(m);
+    if (v.empty()) v.push_back("elegy");
+    return v;
+}
+static std::string VehName(const std::string &model) {   // "Annis Elegy RH8", for a model
+    uint32_t h = ModelHash(model);
+    std::string make = Label(N<const char *>(N_GET_MAKE_NAME_FROM_VEHICLE_MODEL, h)), name = Label(N<const char *>(N_GET_DISPLAY_NAME_FROM_VEHICLE_MODEL, h));
+    if (name.empty()) return model;
+    return make.empty() ? name : make + " " + name;
+}
+// each racer's own choices, after the host's Play: a vehicle of the class, and its colour
+static void RaceMine(CoronaDef &d, int idx, int cls) {
+    std::vector<std::string> models = RaceClassVehicles(idx, cls), names;
+    for (auto &m : models) names.push_back(VehName(m));
+    CoronaOpt v{"Vehicle", names, 0, "Your vehicle for this race."}, c{"Color", {}, 0, "Your vehicle's color."};
+    for (int i = 0; i < NRACE_COLOURS; ++i) c.values.push_back(RACE_COLOURS[i].name);
+    int last = d.mine.size() == 2 ? d.mine[1].sel : 0;
+    d.mine = {v, c}; d.mine[1].sel = last;
+    d.onMine = [models](CoronaDef &def) {
+        g_raceMyVehicle = models[std::min((int)models.size() - 1, def.mine[0].sel)];
+        g_raceMyColour = RACE_COLOURS[def.mine[1].sel].id;
+    };
+    d.car = [models](CoronaDef &def, std::string &model, int &colour) {
+        model = models[std::min((int)models.size() - 1, def.mine[0].sel)];
+        colour = RACE_COLOURS[def.mine[1].sel].id;
+    };
+    if (!g_raceList[idx].grid.empty()) { d.stage = g_raceList[idx].grid[0].first; d.stageH = g_raceList[idx].grid[0].second; }
+}
+static CoronaDef RaceCorona(int idx, int clsForced = -1) {   // clsForced: a member's, the host's vehicle class
     const RaceDef &r = g_raceList[idx];
     CoronaDef d;
+    d.type = r.type.empty() ? "Race" : r.type; d.icon = r.type == "Stunt Race" ? 19 : 2; d.minPlayers = 1;
     d.title = r.name;
     d.desc = (r.desc.empty() ? std::string(r.laps ? "A circuit race." : "A point-to-point race.") : r.desc) +
              (r.transforms.empty() ? "" : "  Transform race: purple checkpoints change your vehicle.") + "  Paid by position.";
+    d.community = r.type.empty();
     d.theme = 1; d.maxPlayers = 8; d.payout = 12000;
     Vec3 t = r.trigger.x != 0.f ? r.trigger : (r.grid.empty() ? Pos(Me()) : r.grid[0].first);
     d.at = t;
@@ -22,22 +58,19 @@ static void OpenRaceCorona(int idx) {
     d.opts.push_back({"Catch Up", {"Off", "On"}, 0, "Racers behind the leader get a little more power (online)."});
     d.opts.push_back({"Slipstream", {"Off", "On"}, 1, "Driving close behind another car gives you its slipstream."});
     if (!transform) { CoronaOpt o{"Vehicle Class", {}, 0, "The class everyone races in."}; for (int i = 0; i < NRACE_CLASSES; ++i) o.values.push_back(RACE_CLASSES[i].name); d.opts.push_back(o); }
-    d.opts.push_back({transform ? "Start Vehicle" : "Vehicle", {"elegy"}, 0, "Your vehicle."});
     std::string file = r.file;
     bool laps = r.laps;
     int base = laps ? 1 : 0;   // the options after laps: weather, time of day, traffic, catch up, slipstream, then the class
-    d.onChange = [idx, transform, base](CoronaDef &def) {   // the vehicle list follows the class
-        const RaceDef &rr = g_raceList[idx];
-        int cls = transform ? 0 : def.opts[base + 5].sel;
-        std::vector<std::string> vehs;
-        if (cls == 0) vehs = rr.vehicles; else for (const char *m : RACE_CLASSES[cls].models) vehs.push_back(m);
-        if (vehs.empty()) vehs.push_back("elegy");
-        CoronaOpt &v = def.opts.back();
-        if (v.values != vehs) { v.values = vehs; v.sel = 0; }
+    d.key = "r," + std::to_string(std::max(0, clsForced)) + "," + file;
+    d.onChange = [idx, transform, base, file, clsForced](CoronaDef &def) {   // the vehicles to choose from follow the class
+        int cls = clsForced >= 0 ? clsForced : transform ? 0 : def.opts[base + 5].sel;
+        std::string key = "r," + std::to_string(cls) + "," + file;
+        if (key != def.key || def.mine.empty()) { def.key = key; RaceMine(def, idx, cls); }
     };
-    auto args = [laps, base](const std::vector<int> &sel, int &lapsOut, std::string &veh) {
+    RaceMine(d, idx, std::max(0, clsForced));
+    auto args = [laps, base, transform, idx](const std::vector<int> &sel, int &lapsOut, std::string &veh) {
         lapsOut = laps && !sel.empty() ? sel[0] + 1 : 1;
-        veh = g_cor.def.opts.back().values[std::min((int)g_cor.def.opts.back().values.size() - 1, sel.back())];
+        veh = RaceClassVehicles(idx, transform ? 0 : sel[base + 5])[0];
         g_raceNextOpts.weather = sel[base]; g_raceNextOpts.tod = sel[base + 1]; g_raceNextOpts.traffic = sel[base + 2];
         g_raceNextOpts.catchup = sel[base + 3] == 1; g_raceNextOpts.slip = sel[base + 4] == 1;
     };
@@ -45,11 +78,12 @@ static void OpenRaceCorona(int idx) {
     d.openLobby = [file, args](const std::vector<int> &sel) { int l; std::string v; args(sel, l, v); RaceHostOnline(file, l, v); return g_race.phase == RP_LOBBY; };
     d.startLobby = [] { RaceHostStart(); };
     d.cancelLobby = [] { if (LO().jobUpdate) LO().jobUpdate(COOP_CLOSED, 0, 0, 0, 0, ""); g_race = RaceRun(); };
-    OpenCorona(d);
+    return d;
 }
+static void OpenRaceCorona(int idx) { if (idx >= 0 && idx < (int)g_raceList.size()) OpenCorona(RaceCorona(idx)); }
 
 // ---- Survival: the location's ten waves
-static void OpenSvCorona(int loc) {
+static CoronaDef SvCorona(int loc) {
     const SvLoc &l = SV_LOCS[loc];
     CoronaDef d;
     d.title = std::string("Survival: ") + l.name;
@@ -60,11 +94,13 @@ static void OpenSvCorona(int loc) {
     d.openLobby = [loc](const std::vector<int> &) { SvHost(loc, false); return g_sv.phase == SVP_LOBBY; };
     d.startLobby = [] { SvHostStart(); };
     d.cancelLobby = [] { if (LO().jobUpdate) LO().jobUpdate(COOP_CLOSED, 0, 0, 0, 0, ""); g_sv = SvRun(); };
-    OpenCorona(d);
+    d.key = "s," + std::to_string(loc); d.type = "Survival"; d.icon = 3;
+    return d;
 }
+static void OpenSvCorona(int loc) { OpenCorona(SvCorona(loc)); }
 
 // ---- Deathmatch: time limit, weapons (needs other players)
-static void OpenDmCorona(int arena) {
+static CoronaDef DmCorona(int arena) {
     const DmArena &a = DM_ARENAS[arena];
     CoronaDef d;
     d.title = std::string("Deathmatch: ") + a.name;
@@ -76,11 +112,13 @@ static void OpenDmCorona(int arena) {
     d.openLobby = [arena](const std::vector<int> &sel) { DmHost(arena, 5 * (sel[0] + 1), sel[1]); return g_dm.phase == DP_LOBBY; };
     d.startLobby = [] { DmHostStart(); };
     d.cancelLobby = [] { if (LO().jobUpdate) LO().jobUpdate(COOP_CLOSED, 0, 0, 0, 0, ""); g_dm = DmRun(); };
-    OpenCorona(d);
+    d.key = "d," + std::to_string(arena); d.type = "Deathmatch"; d.icon = 1; d.minPlayers = 2;
+    return d;
 }
+static void OpenDmCorona(int arena) { OpenCorona(DmCorona(arena)); }
 
 // ---- Arena War: mode, theme, map (the theme's playable ones), lighting, vehicle, bots, time, traps
-static void OpenAwCorona() {
+static CoronaDef AwCorona() {
     CoronaDef d;
     d.title = "Arena War";
     d.desc = "Events in the Maze Bank Arena: every mode online against the other players, or alone against bots.";
@@ -114,14 +152,13 @@ static void OpenAwCorona() {
     };
     d.startLobby = [] { AwHostStart(); };
     d.cancelLobby = [] { if (LO().jobUpdate) LO().jobUpdate(COOP_CLOSED, 0, 0, 0, 0, ""); g_aw = AwRun(); };
-    OpenCorona(d);
+    d.key = "a,0"; d.type = "Arena War"; d.icon = 25;
+    return d;
 }
+static void OpenAwCorona() { OpenCorona(AwCorona()); }
 
 // ---- heists: the next stage (prep or finale), co-op through the mission's job
-static void OpenHeistCorona(int h) {
-    std::string why;
-    if (!HeistUnlocked(h, why)) { Notify("~r~" + why); return; }
-    int st = g_heistStage[h];
+static CoronaDef HeistCorona(int h, int st) {
     bool finale = st == HEISTS[h].stages - 1;
     CoronaDef d;
     d.title = std::string(HEISTS[h].name) + (finale ? " - Finale" : std::string(" - ") + HEISTS[h].stageNames[st]);
@@ -144,5 +181,29 @@ static void OpenHeistCorona(int h) {
         d.memberPay = [h](const std::vector<int> &sel) { g_heistDiff = sel.empty() ? 1 : sel[0]; return HeistTake(h) * (15 + 5 * (sel.size() < 2 ? 2 : sel[1])) / 100; };
     }
     d.onPlay = [h, finale](const std::vector<int> &sel) { g_heistDiff = sel.empty() ? 1 : sel[0]; g_heistCut[h] = finale ? 15 + 5 * (sel.size() < 2 ? 2 : sel[1]) : 25; if (!HeistCanStart(h)) return; if (finale) HeistCutFor(h, CUT_FIN); StartHeist(h); };
-    OpenCorona(d);
+    d.key = "h," + std::to_string(h) + "," + std::to_string(st); d.type = finale ? "Heist Finale" : "Heist Setup"; d.icon = 0;
+    return d;
+}
+static void OpenHeistCorona(int h) {
+    std::string why;
+    if (!HeistUnlocked(h, why)) { Notify("~r~" + why); return; }
+    OpenCorona(HeistCorona(h, g_heistStage[h]));
+}
+
+// ---- a member: the host's activity, from its key
+static bool CoronaFromKey(const std::string &key, CoronaDef &out) {
+    std::vector<std::string> f = Split(key, ',');
+    if (f.size() < 2) return false;
+    int a = std::atoi(f[1].c_str()), b = f.size() > 2 ? std::atoi(f[2].c_str()) : 0;
+    if (f[0] == "c" && a >= 0 && a < NCONTACTS && b >= 0 && b < CONTACTS[a].count) { out = ContactCorona(a, b); return true; }
+    if (f[0] == "s" && a >= 0 && a < NSV_LOCS) { out = SvCorona(a); return true; }
+    if (f[0] == "d" && a >= 0 && a < NDM_ARENAS) { out = DmCorona(a); return true; }
+    if (f[0] == "a") { out = AwCorona(); return true; }
+    if (f[0] == "h" && a >= 0 && a < NHEISTS && b >= 0 && b < HEISTS[a].stages) { out = HeistCorona(a, b); return true; }
+    if (f[0] == "r" && f.size() > 2) {
+        RefreshRaceList();
+        std::string file = key.substr(f[0].size() + f[1].size() + 2);
+        for (int i = 0; i < (int)g_raceList.size(); ++i) if (g_raceList[i].file == file) { out = RaceCorona(i, a); return true; }
+    }
+    return false;   // a race this game doesn't have
 }

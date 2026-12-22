@@ -23,6 +23,8 @@ const char *kDays[] = {"SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "
 // opens; GTA Online writes its own (maintransition.ysc: SET_HEADER_TITLE on the frontend header).
 void PauseHeader(const std::string &name, int64_t wallet, int64_t bank) {
     if (!NB(N<int>(N_IS_PAUSE_MENU_ACTIVE))) return;
+    uint32_t version = N<uint32_t>(N_GET_CURRENT_FRONTEND_MENU_VERSION);
+    if (version != gta::Joaat("FE_MENU_VERSION_MP_PAUSE") && version != gta::Joaat("FE_MENU_VERSION_SP_PAUSE")) return;   // a job lobby (Gori Online) has its own header
     if (NB(N<int>(N_BEGIN_SCALEFORM_MOVIE_METHOD_ON_FRONTEND_HEADER, "SET_HEADER_TITLE"))) {
         ScaleformString("Grand Theft Auto Online");
         N(N_END_SCALEFORM_MOVIE_METHOD);
@@ -94,6 +96,7 @@ std::string g_name;
 int64_t g_wallet = 0, g_bank = 0;
 int g_pauseClosedAt = 0;
 bool g_pauseWasActive = false;
+int g_shot = 0; bool g_shotShown = false;   // the header's picture
 
 }  // namespace
 
@@ -102,12 +105,29 @@ void PauseKey() {
     bool active = NB(N<int>(N_IS_PAUSE_MENU_ACTIVE));
     if (g_pauseWasActive && !active) g_pauseClosedAt = now;
     g_pauseWasActive = active;
-    if (active) { PauseHeader(g_name, g_wallet, g_bank); return; }
+    if (!active && g_shot) { N(N_UNREGISTER_PEDHEADSHOT, g_shot); g_shot = 0; }
+    if (active) {
+        PauseHeader(g_name, g_wallet, g_bank);
+        if (g_shot && !g_shotShown && NB(N<int>(N_IS_PEDHEADSHOT_READY, g_shot)) && NB(N<int>(N_IS_PEDHEADSHOT_VALID, g_shot)) && NB(N<int>(N_IS_FRONTEND_READY_FOR_CONTROL)) &&
+            NB(N<int>(N_BEGIN_SCALEFORM_MOVIE_METHOD_ON_FRONTEND_HEADER, "SET_CHAR_IMG"))) {   // your character's face, next to the name
+            const char *txd = N<const char *>(N_GET_PEDHEADSHOT_TXD_STRING, g_shot);
+            N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_TEXTURE_NAME_STRING, txd);
+            N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_TEXTURE_NAME_STRING, txd);
+            N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_BOOL, 1);
+            N(N_END_SCALEFORM_MOVIE_METHOD);
+            g_shotShown = true;
+        }
+        return;
+    }
     N(N_DISABLE_CONTROL_ACTION, 0, 199, 1);   // INPUT_FRONTEND_PAUSE (ESC, P, Start)
     N(N_DISABLE_CONTROL_ACTION, 0, 200, 1);   // INPUT_FRONTEND_PAUSE_ALTERNATE (ESC)
     if (now - g_pauseClosedAt < 400) return;   // the key that closed the menu
     if (NB(N<int>(N_IS_DISABLED_CONTROL_JUST_PRESSED, 0, 199)) || NB(N<int>(N_IS_DISABLED_CONTROL_JUST_PRESSED, 0, 200))) {
-        N(N_ACTIVATE_FRONTEND_MENU, gta::Joaat("FE_MENU_VERSION_SP_PAUSE"), 0, -1);
+        // GTA Online's own pause menu (Map, Online, Friends, Info, Store, Settings...). It doesn't pause the world, so scripts
+        // go on: Gori Online fills its ONLINE tab (PauseOnline.inc)
+        N(N_ACTIVATE_FRONTEND_MENU, gta::Joaat("FE_MENU_VERSION_MP_PAUSE"), 0, -1);
+        g_shot = N<int>(N_REGISTER_PEDHEADSHOT, gta::PlayerPed());
+        g_shotShown = false;
         PauseHeader(g_name, g_wallet, g_bank);
     }
 }

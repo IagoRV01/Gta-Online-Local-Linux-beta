@@ -48,8 +48,8 @@ Sin servidores de Rockstar, sin Internet y sin cuentas de terceros: todo vive en
 
 | Parte | Qué hace |
 |---|---|
-| `LocalOnline.asi` | Pantalla de inicio *Story Mode / Local Online*, creador de personaje freemode, sincronización de jugadores y vehículos, PvP validado por el servidor, banco Maze Bank, HUD de Online, garaje, trabajos cooperativos. Menú: **F10**. |
-| `GoriOnline.asi` | Menú de interacción de Online (**M**, o mantener *Back/Select* en el mando): propiedades y negocios, golpes, misiones de contacto, carreras (y creador de carreras), deathmatch, Survival, The First Dose / The Last Dose y el Acid Lab, LS Customs, Ammu-Nation, vehículos especiales, yate, casino, Internet y teléfono de Online. |
+| `LocalOnline.asi` | Pantalla de inicio *Story Mode / GTA Online*, menú de pausa de GTA Online, creador de personaje freemode, sincronización de jugadores y vehículos, PvP validado por el servidor, banco Maze Bank, HUD de Online, garaje, trabajos cooperativos. Menú: **F10**. |
+| `GoriOnline.asi` | Menú de interacción de Online (**M**, o mantener *Back/Select* en el mando) y pestaña ONLINE del menú de pausa, lobbies de trabajos con las pantallas de Online del propio juego (ajustes, invitaciones, jugadores, página de listos) y una sesión por trabajo, trabajos en el mapa, propiedades y negocios, golpes, misiones de contacto, carreras (y creador de carreras), deathmatch, Survival, The First Dose / The Last Dose y el Acid Lab, LS Customs, Ammu-Nation, vehículos especiales, yate, casino, Internet y teléfono de Online. |
 | `LocalOnlineServer.exe` | Servidor autoritativo: cuentas, personajes, economía con límites anti-trampas, trabajos, carreras, deathmatch, Survival, hora y clima compartidos, y los grupos de jugadores que comparten NPC, tráfico y trenes. |
 | `netprobe.exe` | Cliente de prueba sin GTA para comprobar que la red llega al servidor. |
 

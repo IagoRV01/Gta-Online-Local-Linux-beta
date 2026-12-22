@@ -6,8 +6,10 @@
 struct CoopJob { unsigned id = 0; std::string host, title; Vec3 start{}; int members = 0, status = 0, kind = 0; };
 struct CoopState { unsigned id = 0; std::string host, text, members; int status = -1, step = 0, payout = 0, kind = 0; long long startsIn = 0; Vec3 obj{}; bool hosting = false; };   // kind 1: a race (Races.inc)
 enum { COOP_LOBBY, COOP_RUNNING, COOP_PASSED, COOP_FAILED, COOP_CLOSED };
+static unsigned g_corLeftJob = 0; static int g_corLeftAt = -100000;   // the lobby just left (Corona.inc): the server takes a moment to say so
 static std::vector<CoopJob> g_coopJobs;
 static std::vector<unsigned> g_coopSeen;   // jobs already announced
+static std::vector<std::pair<unsigned, int>> g_coopNew;   // new lobbies to tell about, and when (Corona.inc)
 static CoopState g_coop;
 static std::string g_coopTitle;            // title of the job we are a member of
 static int g_coopRev = -1, g_coopBlip = 0, g_coopNext = 0;
@@ -17,6 +19,7 @@ static std::function<void(bool, const CoopState &)> g_coopMemberEnd;   // Corona
 static int g_coopStep = -1;
 static Vec3 g_coopPos{};
 
+static bool CoronaActive();
 static bool CoopAvailable() { return LO().jobOpen && LO().getJobs && YouActive(); }
 static std::vector<std::string> SplitTabs(const std::string &line) {
     std::vector<std::string> out(1);
@@ -71,7 +74,8 @@ static void CoopRefresh() {
         g_coopJobs.push_back(j);
         if (std::find(g_coopSeen.begin(), g_coopSeen.end(), j.id) == g_coopSeen.end()) {
             g_coopSeen.push_back(j.id);
-            if (j.host != "you" && g_coop.id != j.id)
+            if (j.host != "you" && g_coop.id != j.id && j.status == COOP_LOBBY) g_coopNew.push_back({j.id, Now() + 3500});   // told once we know whether it is a closed lobby
+            else if (j.host != "you" && g_coop.id != j.id)
                 Notify("~b~" + j.host + "~s~ " + (j.kind == 1 ? "is hosting the race ~y~" : j.kind == 2 ? "is hosting a deathmatch at ~y~" : j.kind == 3 ? "is hosting a survival: ~y~" : j.kind == 4 ? "is hosting ~y~" : "started ~y~") + j.title + "~s~. Interaction Menu > ~b~Jobs~s~ to join.");
         }
     }
@@ -88,7 +92,7 @@ static void CoopRefresh() {
     if (s.hosting || s.host == "you") { g_coop = s; RemoveBlip(g_coopBlip); return; }   // our own mission draws itself
     for (const CoopJob &j : g_coopJobs) if (j.id == s.id) g_coopTitle = j.title;
     bool same = s.id && s.id == g_coop.id;
-    if (s.id && !same) {
+    if (s.id && s.status == COOP_RUNNING && (!same || g_coop.status == COOP_LOBBY) && !s.hosting) {   // it starts (or we join one that runs)
         Sound("Mission_Pass_Notify", "DLC_HEISTS_GENERAL_FRONTEND_SOUNDS");
         Shard("~y~" + (g_coopTitle.empty() ? std::string("JOB") : g_coopTitle), s.host + "'s job. Follow the objective.");
     }
@@ -100,9 +104,9 @@ static void CoopRefresh() {
         } else if (s.status == COOP_FAILED) {
             Shard("~r~JOB FAILED", s.host + "'s job failed.");
             Sound("ScreenFlash", "MissionFailedSounds");
-        } else if (s.status == COOP_CLOSED) Notify("~b~" + s.host + "~s~ ended the job.");
+        } else if (s.status == COOP_CLOSED && g_coop.status == COOP_RUNNING) Notify("~b~" + s.host + "~s~ ended the job.");
     }
-    if (!s.id && g_coop.id && g_coop.status <= COOP_RUNNING) Notify("You left the job.");
+    if (!s.id && g_coop.id && g_coop.status <= COOP_RUNNING && Now() - g_corLeftAt > 5000) Notify("You left the job.");
     if (same && s.status == COOP_RUNNING && s.step != g_coop.step) Sound("CHECKPOINT_NORMAL", "HUD_MINI_GAME_SOUNDSET");
     g_coop = s;
     // the objective blip (yellow, with a GPS route), only while the job runs and has a place to go
@@ -119,9 +123,9 @@ static void CoopTick() {
     if (!YouActive()) { if (g_coopBlip) RemoveBlip(g_coopBlip); return; }
     int rev = LO().jobRevision();
     if (rev != g_coopRev || Now() > g_coopNext) { g_coopRev = rev; g_coopNext = Now() + 2000; CoopRefresh(); }   // + a slow poll for player names
-    if (g_coop.id && g_coop.kind >= 1 && g_coop.status == COOP_LOBBY && !g_coop.hosting && g_coop.host != "you" && !g_menuOpen)
+    if (g_coop.id && g_coop.kind >= 1 && g_coop.status == COOP_LOBBY && !g_coop.hosting && g_coop.host != "you" && !g_menuOpen && !CoronaActive())
         Text("In ~b~" + g_coop.host + (g_coop.kind == 2 ? "~s~'s deathmatch lobby" : g_coop.kind == 3 ? "~s~'s survival lobby" : g_coop.kind == 4 ? "~s~'s Arena War lobby" : "~s~'s race lobby") + ": waiting for the start.", 0.5f, 0.905f, 0.45f, 4, 255, 255, 255, 255, 0, 1.0f, true);
-    if (!g_coop.id || g_coop.kind >= 1 || g_coop.hosting || g_coop.host == "you" || g_coop.status > COOP_RUNNING || g_mActive || g_menuOpen) return;
+    if (!g_coop.id || g_coop.kind >= 1 || g_coop.hosting || g_coop.host == "you" || g_coop.status > COOP_RUNNING || g_mActive || g_menuOpen || CoronaActive()) return;
     // objective text like the host's (Online shows the same objective to the whole crew)
     std::string t = g_coop.status == COOP_LOBBY ? "Wait for ~b~" + g_coop.host + "~s~ to start the job."
                   : !g_coop.text.empty() ? g_coop.text : "Help ~b~" + g_coop.host + "~s~.";
@@ -134,5 +138,4 @@ static void CoopTick() {
 static void CoopJoin(unsigned id) {
     if (!LO().jobJoin) return;
     LO().jobJoin(id);
-    if (id) Notify("Joining the job...");
 }
