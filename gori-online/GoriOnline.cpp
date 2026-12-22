@@ -1029,6 +1029,22 @@ static int LoadInterior(const InteriorDef &d) {
     N(N_REFRESH_INTERIOR, id);
     return id;
 }
+// Our own interiors: every room is one model (walls, floor, ceiling: <name>_1, _2...). The game calls the interior ready with only
+// the furniture in, and the rooms showed up seconds later: ask for them and keep the screen black until they are in (6 s at most).
+static void WaitRooms(const InteriorDef &d) {
+    std::string ipl = d.ipls, id = d.id, base;
+    if (id.compare(0, 5, "napt_") == 0) { if (const NewAptPlace *p = NaptPlace(id.c_str() + 5)) if (p->own) base = std::string("islaneon_") + p->kind; }
+    else if (size_t q = ipl.find("islaneon_mhc_office_"); q != std::string::npos) base = "islaneon_mhcs_" + ipl.substr(q + 20, 3);
+    else if (ipl.find("islaneon_dc_datacenter") != std::string::npos) base = "islaneon_dc";
+    if (base.empty()) return;
+    std::vector<int> ms;
+    for (int k = 1; k <= 12; ++k) { int m = Joaat((base + "_" + std::to_string(k)).c_str()); if (NB(N<int>(N_IS_MODEL_IN_CDIMAGE, m))) { N(N_REQUEST_MODEL, m); ms.push_back(m); } }
+    int t0 = Now(); size_t in = 0;
+    while (Now() - t0 < 6000) { in = 0; for (int m : ms) in += NB(N<int>(N_HAS_MODEL_LOADED, m)) ? 1 : 0; if (in == ms.size()) break; Wait(50); }
+    Log("rooms of %s: %d/%d in after %d ms", base.c_str(), (int)in, (int)ms.size(), Now() - t0);
+    if (!ms.empty()) Wait(250);   // a few frames for the entities to take them
+    for (int m : ms) N(N_SET_MODEL_AS_NO_LONGER_NEEDED, m);
+}
 static bool TeleportInside(const InteriorDef &d) {
     int me = Me();
     if (InAnyVehicle()) { N(N_TASK_LEAVE_VEHICLE, me, MyVehicle(), 16); Wait(300); }
@@ -1041,6 +1057,7 @@ static bool TeleportInside(const InteriorDef &d) {
     N(N_REQUEST_COLLISION_AT_COORD, d.x, d.y, d.z);
     int id = LoadInterior(d);
     for (int i = 0; id && i < 80 && !NB(N<int>(N_IS_INTERIOR_READY, id)); ++i) Wait(50);
+    if (id) WaitRooms(d);
     N(N_REQUEST_COLLISION_AT_COORD, d.x, d.y, d.z);
     Wait(500);
     float gz = GroundAt(d.x, d.y, d.z + 1.5f, -1000.f);
