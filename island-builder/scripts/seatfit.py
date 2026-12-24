@@ -171,9 +171,14 @@ if __name__ == '__main__':
     pickle.dump((A, of, res, names), open(f'{R}/{OUT}/seatfit.pkl', 'wb')); by = collections.defaultdict(list)
     for k, r in res.items(): by[k[0], k[1]].append((k, r))
     # what goes to the plugin: for every act up to six poses that fit, the best first (when none does, the least bad one)
+    BD = bones(); level = set()      # the desk poses with both hands on the keys, not one of them far ahead or up
+    for i, P in enumerate(POSES):
+        for sex in (0, 1) if P['use'] == 'desk' else ():
+            fr = frames(BD, P, sex); d = np.abs(fr[:, B['lh']] - fr[:, B['rh']]).mean(0) if fr is not None else np.ones(3)
+            if max(d[1], d[2]) < .13: level.add((i, sex))
     def pick(r, sex, bar=False):
         q = sorted((a for a in r or [] if a[1] == sex), key=lambda a: a[9]); good = [a for a in q if a[5] <= .012 and a[7] <= (.045 if POSES[a[0]]['use'] == 'desk' else .03)]; best = [a for a in good if a[10] < .05] or good
-        if best and POSES[best[0][0]]['use'] == 'desk': m = min(a[10] for a in best); best = sorted((a for a in best if a[10] < m + .04), key=lambda a: a[10])      # the hands nearest to the keys
+        if best and POSES[best[0][0]]['use'] == 'desk': best = [a for a in best if (a[0], sex) in level] or best; m = min(a[10] for a in best); best = sorted((a for a in best if a[10] < m + .04), key=lambda a: a[10])      # the hands nearest to the keys
         if bar: best = [a for a in best if not re.search('elbow.*knee|club_b', POSES[a[0]]['name'])] or best      # nobody hunches at a counter
         return (best or q[:1])[:6], bool(good)
     rows, at, idx, bad = [], [], {}, collections.Counter()
