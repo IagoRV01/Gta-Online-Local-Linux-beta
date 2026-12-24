@@ -84,9 +84,8 @@ static partial class Build
                     }
                     switch (lk.Mode)
                     {
-                        case 1:   // wainscot with raised frames, a rail, the wall colour above
-                            Plane(lower, cur, f, .12, 1.05, lk.LowerT); Plane(upper, cur, f, 1.1, H, lk.UpperT); Rib(lk.Lower, cur, f, 0, .045, 1.05, 1.1);
-                            { int n = Math.Max(1, (int)Math.Round(L / 1.1)); double w = L / n; if (w > .5) for (int k = 0; k < n; k++) { double a = cur + k * w + .1, b = cur + (k + 1) * w - .1; Rib(lk.Lower, a, b, 0, .018, .24, .27); Rib(lk.Lower, a, b, 0, .018, .92, .95); Rib(lk.Lower, a, a + .03, 0, .018, .27, .92); Rib(lk.Lower, b - .03, b, 0, .018, .27, .92); } }
+                        case 1:   // wainscot, a rail, the wall colour above. No raised frames: every material here has joints of its own and the two never matched (broken lines)
+                            Plane(lower, cur, f, .12, 1.05, lk.LowerT); Plane(upper, cur, f, 1.1, H, lk.UpperT); Rib(st.Dark, cur, f, 0, .03, 1.05, 1.1);
                             break;
                         case 2:   // panels to the ceiling line with shadow gaps, every third bay fluted; plain wall over them
                             Plane(upper, cur, f, 0, H, lk.UpperT);

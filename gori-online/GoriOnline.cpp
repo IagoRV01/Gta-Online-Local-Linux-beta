@@ -1217,7 +1217,10 @@ static bool TeleportInside(const InteriorDef &d) {
     N(N_SET_ENTITY_HEADING, me, d.h);
     N(N_FREEZE_ENTITY_POSITION, me, 0);
     N(N_SET_GAMEPLAY_CAM_RELATIVE_HEADING, 0.f);
-    Wait(200);
+    // what the windows look at comes in behind the fade, as after every move of Online (a flat far from the last place opened on a grey void)
+    N(N_NEW_LOAD_SCENE_START_SPHERE, d.x, d.y, d.z + 1.f, 120.f, 0);
+    for (int until = Now() + 3500; Now() < until && !NB(N<int>(N_IS_NEW_LOAD_SCENE_LOADED)); ) Wait(50);
+    N(N_NEW_LOAD_SCENE_STOP); Wait(200);
     N(N_DO_SCREEN_FADE_IN, 500);
     return true;
 }
@@ -2107,9 +2110,9 @@ static bool AdoptInsideTick(Vec3 mp, bool onFoot) {
 }
 // The mansion, like the ones of GTA Online's last update (am_mp_smpl_interior_int): the house and its grounds are areas; on the terrace
 // one is still "in" and holding the key leaves at once; past the edge of the grounds one is out, wherever one jumped from, without a door.
-static int VillaZone(const Vec3 &p) {      // 0 outside, 1 the house, 2 the terrace and the pool
+static int VillaZone(const Vec3 &p) {      // 0 outside, 1 the house, 2 the terrace and the pool (down to its bottom)
     float y = p.x - ISLAND_VILLADOOR[0], x = std::fabs(p.y - ISLAND_VILLADOOR[1]), z = p.z - ISLAND_VILLADOOR[2];      // y: from the front door towards the sea
-    if (z < -2.f || z > 14.f) return 0; if (x < 17.6f && y > 0.9f && y < 17.2f) return 1; return x < 25.f && y >= 17.2f && y < 36.5f ? 2 : 0;
+    if (z < -5.f || z > 14.f) return 0; if (x < 17.6f && y > 0.9f && y < 17.2f) return 1; return x < 25.f && y >= 17.2f && y < 36.5f ? 2 : 0;
 }
 static bool g_garTransit() { return NB(N<int>(N_IS_SCREEN_FADED_OUT)) || NB(N<int>(N_IS_SCREEN_FADING_OUT)); }
 static bool VillaPerimeter(const Vec3 &mp, bool onFoot) {      // true: nothing else to do inside this frame
@@ -5294,6 +5297,7 @@ static void CommandTick() {
             else if (a[1] == "smoke") { g_smokeK = F(2); if (a.size() > 3) g_smokeUp = F(3); LavaFxStop(); g_lavaFxT = 0; } else if (a[1] == "gymup") g_gymUp = F(2); else if (a[1] == "gymfwd") g_gymFwd = F(2); else if (a[1] == "gymturn") g_gymTurn = F(2);
             else if (a[1] == "bedup") g_bedUp = F(2); else if (a[1] == "bedalong") g_bedAlong = F(2); else if (a[1] == "sit" && a.size() > 3) g_sitUp[(int)F(2) % 7] = F(3);
         }
+        else if (a[0] == "fmodel") { uint32_t m = Joaat(a.size() > 1 && a[1] == "f" ? "mp_f_freemode_01" : "mp_m_freemode_01"); if (LoadModel(m)) { N<int>(0x00A1CADD00108836ULL, N<int>(N_PLAYER_ID), m); N<int>(0x45EEE61580806D63ULL, Me()); } }      // tests: an Online body
         else if (a[0] == "gause" && a.size() > 1) GaUse(a[1][0], (int)F(2));
         else if (a[0] == "pc") ComputerCommand((int)F(1));
         else if (a[0] == "pcgo") ComputerGo(rest);

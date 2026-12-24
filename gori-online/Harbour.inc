@@ -3,14 +3,18 @@
 //  - The wheel: the Ferris Whale of Del Perro Pier (am_ferriswheel): GTA's wheel and sixteen gondolas, 2 degrees a second, its sounds, its
 //    seats. The angle comes from the clock, so everybody sees it in the same place.
 static struct Dock { int obj = 0; float z = 0, p = 0, r = 0; } g_dock[ISL_CNT(ISL_DOCKS)];
-static float SeaAt(float x, float y) { float h = 0; return NB(N<int>(N_GET_WATER_HEIGHT, x, y, 6.f, &h)) ? std::clamp(h, -2.5f, 2.5f) : 0.f; }
+static bool SeaAt(float x, float y, float &h) { h = 0; if (!NB(N<int>(N_GET_WATER_HEIGHT, x, y, 6.f, &h))) { h = 0; return false; } h = std::clamp(h, -2.5f, 2.5f); return true; }
+static const float DOCK_DRY = .3f;      // how far the water may stand over the resting line before the section is lifted (the planks are higher)
 static void DocksTick(const Vec3 &mp) {
     static int frame = 0; ++frame; float dt = std::min(.1f, N<float>(N_GET_FRAME_TIME));
     for (int i = 0; i < ISL_CNT(ISL_DOCKS); ++i) {
         const float *d = ISL_DOCKS[i]; Dock &k = g_dock[i]; float far_ = Dist2(mp, V3(d[0], d[1], 0)); if (k.obj && (far_ > 760.f || !Exists(k.obj))) { DeleteEntity(k.obj); k = {}; continue; } if (far_ > 720.f) continue;
         if (!k.obj) { uint32_t m = Joaat(d[2] > 0 ? "islaneon_dock" : "islaneon_dock_m"); if (!IslModel(m)) return; k.obj = N<int>(N_CREATE_OBJECT_NO_OFFSET, m, d[0], d[1], 0.f, 0, 0, 0); if (!k.obj) return; N(N_SET_ENTITY_AS_MISSION_ENTITY, k.obj, 1, 1); N(N_SET_ENTITY_HEADING, k.obj, 0.f); N(N_FREEZE_ENTITY_POSITION, k.obj, 1); N(N_SET_ENTITY_LOD_DIST, k.obj, 700); return; }
-        int every = far_ < 90.f ? 1 : far_ < 250.f ? 2 : 6; if ((frame + i) % every) continue; float w = d[2] > 0 ? 9.f : 2.f, a = SeaAt(d[0], d[1] + 7), b = SeaAt(d[0], d[1] - 7), l = SeaAt(d[0] - w, d[1]), r = SeaAt(d[0] + w, d[1]), e = std::min(1.f, dt * every * 1.9f);
-        k.z += ((a + b + l + r) / 4 - k.z) * e; k.p += (std::clamp((a - b) / 14 * 57.3f, -3.f, 3.f) - k.p) * e; k.r += (std::clamp((l - r) / (2 * w) * 57.3f, -2.f, 2.f) - k.r) * e; N(N_SET_ENTITY_COORDS_NO_OFFSET, k.obj, d[0], d[1], k.z, 0, 0, 0); N(N_SET_ENTITY_ROTATION, k.obj, k.p, k.r, 0.f, 2, 1);
+        int every = far_ < 90.f ? 1 : far_ < 250.f ? 2 : 6; if ((frame + i) % every) continue; float w = d[2] > 0 ? 9.f : 2.f, h[5], sum = 0, top = -9; const float at[5][2] = {{0, 7}, {0, -7}, {-w, 0}, {w, 0}, {0, 0}}; bool ok[5]; int n = 0;
+        for (int q = 0; q < 5; ++q) if ((ok[q] = SeaAt(d[0] + at[q][0], d[1] + at[q][1], h[q]))) { sum += h[q]; top = std::max(top, h[q]); ++n; }      // (no answer near the beach: the others speak for it)
+        float mean = n ? sum / n : 0.f, e = std::min(1.f, dt * every * 3.2f); for (int q = 0; q < 5; ++q) if (!ok[q]) h[q] = mean;
+        k.z += (mean - k.z) * e; if (n) k.z = std::max(k.z, top - DOCK_DRY);      // the crest never comes over the planks
+        k.p += (std::clamp((h[0] - h[1]) / 14 * 57.3f, -4.f, 4.f) - k.p) * e; k.r += (std::clamp((h[2] - h[3]) / (2 * w) * 57.3f, -2.5f, 2.5f) - k.r) * e; N(N_SET_ENTITY_COORDS_NO_OFFSET, k.obj, d[0], d[1], k.z, 0, 0, 0); N(N_SET_ENTITY_ROTATION, k.obj, k.p, k.r, 0.f, 2, 1);
     }
 }
 static struct { int wheel = 0, car[16] = {0}, ride = -1, step = 0, scene = 0, snd[3] = {-1, -1, -1}, until = 0; bool leave = false, bank = false; } g_fw;      // step: 0 off, 1 waiting for a gondola, 2 getting in, 3 riding, 4 getting out

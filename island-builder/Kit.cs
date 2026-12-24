@@ -32,6 +32,7 @@ static partial class Build
         else if (n is "win_home" or "win_office" or "shops") m = new Mat { Tpl = "kwin", Tex = new() { ["DiffuseSampler"] = "kit_" + n }, US = 1, VS = 1 };
         else if (n is "win_home_e" or "win_office_e" or "shops_e" or "signs") m = new Mat { Tpl = n is "signs" or "shops_e" ? "knight2" : "knight", Tex = new() { ["DiffuseSampler"] = "kit_" + n }, US = 1, VS = 1 };
         else { var i = MatInfo[n]; m = new Mat { Tpl = i.gloss ? "kgloss" : n is "concrete" or "concraw" or "carpet" or "carpetd" or "carpetb" || n.StartsWith("linen") ? "kmats" : "kmat", Tex = new() { ["DiffuseSampler"] = "kit_" + n, ["BumpSampler"] = "kit_" + n + "_n", ["SpecSampler"] = "kit_" + n + "_s" }, US = i.u, VS = i.v, Coll = i.coll }; }
+        if (n == "black") m.Tex["BumpSampler"] = "kit_flat_n";      // powder coat: its grain read as wrinkled plastic on the door casings under a lamp
         return Mats[n] = m;
     }
 

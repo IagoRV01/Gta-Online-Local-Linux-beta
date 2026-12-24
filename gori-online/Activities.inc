@@ -38,7 +38,7 @@ static void Synth(int kind, float f, float v) {
 
 // ---------------------------------------------------------------- the state
 enum { GS_NONE, GS_WALK, GS_ENTER, GS_ON, GS_EXIT };
-static struct { int i = -1, step = GS_NONE, scene = 0, until = 0, pose = 0, idle = 0, prop = 0, tv = 0; bool direct = false, wet = false; Vec3 from{}; float fromH = 0; std::string dict; int fx[2] = {0, 0}; } g_ga;
+static struct { int i = -1, step = GS_NONE, scene = 0, until = 0, pose = 0, idle = 0, prop = 0, tv = 0; bool direct = false, wet = false; int look = 0; Vec3 from{}; float fromH = 0; std::string dict; int fx[4] = {0, 0, 0, 0}; } g_ga;
 static void PoolGame(const GAct &a); static bool PoolGameTick(); static void PoolGameEnd(); static bool ComputerOpen(int screen); static bool ComputerOn(); static void ComputerClose(); static void BrWarm();
 static bool GaBusy() { return g_ga.i >= 0; }
 static bool g_villaBusy() { return GaBusy() || g_act >= 0; }
@@ -55,8 +55,8 @@ static SeatDict SEAT_POSES[] = {
     {"ANIM@AMB@CLUBHOUSE@SEATING@MALE@VAR_A@BASE@", "ANIM@AMB@CLUBHOUSE@SEATING@FEMALE@VAR_A@BASE@", 0.45f, -0.13f}, {"ANIM@AMB@CLUBHOUSE@SEATING@MALE@VAR_B@BASE@", "ANIM@AMB@CLUBHOUSE@SEATING@FEMALE@VAR_B@BASE@", 0.45f, -0.19f},
 };
 static const int NSEATPOSE = ISL_CNT(SEAT_POSES);
-static bool GaClear(const Vec3 &a, const Vec3 &b, int skip) {      // nothing solid between the two (a table, an armrest of the next seat)
-    int hit = 0, ent = 0; Vec3 p{}, n{}; int t = N<int>(N_START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE, a.x, a.y, a.z, b.x, b.y, b.z, 1 | 16, skip, 7); N<int>(N_GET_SHAPE_TEST_RESULT, t, &hit, &p, &n, &ent); return !hit;
+static bool GaClear(const Vec3 &a, const Vec3 &b, int skip, int opt = 7) {      // nothing solid between the two (a table, an armrest of the next seat)
+    int hit = 0, ent = 0; Vec3 p{}, n{}; int t = N<int>(N_START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE, a.x, a.y, a.z, b.x, b.y, b.z, 1 | 16, skip, opt); N<int>(N_GET_SHAPE_TEST_RESULT, t, &hit, &p, &n, &ent); return !hit;
 }
 // the scenes' origin is on the floor under the seat and the person looks along its -Y; the feet never go more than a hand's breadth under the floor
 static float g_gymUp = 0.5f, g_gymFwd = 0.f, g_gymTurn = 0.f;
@@ -81,9 +81,9 @@ static void GaScene(const Vec3 &o, float h, const char *dict, const char *clip, 
     N(N_TASK_SYNCHRONIZED_SCENE, Me(), s, dict, clip, in, -4.f, 13, 16, 1000.f, 0); g_ga.scene = s;
 }
 static bool GaSceneDone(float at = 0.97f) { return !NB(N<int>(N_IS_SYNCHRONIZED_SCENE_RUNNING, g_ga.scene)) || N<float>(N_GET_SYNCHRONIZED_SCENE_PHASE, g_ga.scene) >= at; }
-static void GaFx(const char *name, int k, const Vec3 &p, float pitch, float h, float scale) {
-    N(N_REQUEST_NAMED_PTFX_ASSET, "core"); for (int i = 0; i < 60 && !NB(N<int>(N_HAS_NAMED_PTFX_ASSET_LOADED, "core")); ++i) Wait(10);
-    N(N_USE_PARTICLE_FX_ASSET, "core"); g_ga.fx[k] = N<int>(N_START_PARTICLE_FX_LOOPED_AT_COORD, name, p.x, p.y, p.z, pitch, 0.f, h, scale, 0, 0, 0, 0);
+static void GaFx(const char *name, int k, const Vec3 &p, float pitch, float h, float scale, const char *asset = "core") {
+    N(N_REQUEST_NAMED_PTFX_ASSET, asset); for (int i = 0; i < 60 && !NB(N<int>(N_HAS_NAMED_PTFX_ASSET_LOADED, asset)); ++i) Wait(10);
+    N(N_USE_PARTICLE_FX_ASSET, asset); g_ga.fx[k] = N<int>(N_START_PARTICLE_FX_LOOPED_AT_COORD, name, p.x, p.y, p.z, pitch, 0.f, h, scale, 0, 0, 0, 0);
 }
 static int GaHold(const char *model, int bone, Vec3 o = {}, Vec3 r = {}) {
     uint32_t m = Joaat(model); if (!LoadModel(m)) return 0; Vec3 p = Pos(Me()); int e = N<int>(N_CREATE_OBJECT, m, p.x, p.y, p.z - 3.f, 0, 0, 0); N(N_SET_MODEL_AS_NO_LONGER_NEEDED, m);
@@ -95,14 +95,21 @@ static void GaFade(bool out) { if (out) { N(N_DO_SCREEN_FADE_OUT, 300); Wait(330
 static void GaClean() { int me = Me(); N(N_CLEAR_PED_BLOOD_DAMAGE, me); N(N_RESET_PED_VISIBLE_DAMAGE, me); N(N_CLEAR_PED_ENV_DIRT, me); }
 static void GaEnd(bool back) {
     if (g_ga.i < 0) return; int me = Me(); char k = GACTS[g_ga.i].kind; for (int &f : g_ga.fx) if (f) { N(N_STOP_PARTICLE_FX_LOOPED, f, 0); f = 0; }
-    if (g_ga.prop) DeleteEntity(g_ga.prop); if (k == 'X') PoolGameEnd(); if (ComputerOn()) ComputerClose(); ActCamEnd(); N(N_SET_ENTITY_COLLISION, me, 1, 1); N(N_FREEZE_ENTITY_POSITION, me, 0); N(N_SET_ENTITY_VISIBLE, me, 1, 0);
+    if (g_ga.prop) DeleteEntity(g_ga.prop); if (k == 'X') PoolGameEnd(); if (k == 'S' || k == 'A') ShowerDress(); if (ComputerOn()) ComputerClose(); ActCamEnd(); N(N_SET_ENTITY_COLLISION, me, 1, 1); N(N_FREEZE_ENTITY_POSITION, me, 0); N(N_SET_ENTITY_VISIBLE, me, 1, 0);
     if (back) { N(N_CLEAR_PED_TASKS_IMMEDIATELY, me); N(N_SET_ENTITY_COORDS_NO_OFFSET, me, g_ga.from.x, g_ga.from.y, g_ga.from.z, 0, 0, 0); N(N_SET_ENTITY_HEADING, me, g_ga.fromH); } else N(N_CLEAR_PED_TASKS, me);
     if (g_ga.tv && g_tvOn) TvOff(); g_ga = {};
+}
+// a seat against a wall leaves the game's camera inside the head: once seated, if it has no room, it moves round to the side with the most
+static void GaLook() {
+    int me = Me(); const GAct &a = GACTS[g_ga.i]; Vec3 t = V3(a.x, a.y, a.z + 0.75f), c = N<Vec3>(N_GET_GAMEPLAY_CAM_COORD); if (Dist(t, c) > 1.5f) return; float best = -1, at = 0;
+    for (int k = 0; k < 16; ++k) { float g = a.h + 30.f + k * 22.5f, lo = 0; for (float d = 0.6f; d <= 3.f; d += 0.3f) { if (!GaClear(t, ActAhead(V3(t.x, t.y, t.z + 0.12f * d), g, d + 0.2f), me, 4)) break; lo = d; } float score = lo - std::fabs(std::remainder(g - a.h - 40.f, 360.f)) * 0.003f; if (score > best) { best = score; at = g; } }      // 4: glass stops the game's camera too
+    if (best < 1.5f) { GaCam(V3(a.x, a.y, a.z + 0.35f), a.h, 0.5f); Log("seat: no room for the game's camera, a fixed one"); return; }
+    N(N_SET_GAMEPLAY_CAM_RELATIVE_HEADING, std::remainder(at + 180.f - N<float>(N_GET_ENTITY_HEADING, me), 360.f)); N(N_SET_GAMEPLAY_CAM_RELATIVE_PITCH, -8.f, 1.f); Log("seat: camera moved to the free side");
 }
 static bool GaSeat(char k) { return k == 'C' || k == 'H'; }
 static void GaSit(bool enter) {      // onto the seat in the chosen pose
     const GAct &a = GACTS[g_ga.i]; const SeatDict &d = SEAT_POSES[g_ga.pose]; g_ga.dict = IsFemale() ? d.f : d.m; if (!LoadAnimDict(g_ga.dict.c_str())) { Log("seat: no %s", g_ga.dict.c_str()); GaEnd(false); return; }
-    GaScene(GaOrigin(a, d), GaTurn(a.h), g_ga.dict.c_str(), enter ? "ENTER" : "BASE", !enter, enter ? 2.f : 3.f); g_ga.step = enter ? GS_ENTER : GS_ON; g_ga.idle = Now() + 12000 + Rand(9000);
+    GaScene(GaOrigin(a, d), GaTurn(a.h), g_ga.dict.c_str(), enter ? "ENTER" : "BASE", !enter, enter ? 2.f : 3.f); g_ga.step = enter ? GS_ENTER : GS_ON; if (!enter && !g_ga.look) g_ga.look = Now() + 500; g_ga.idle = Now() + 12000 + Rand(9000);
 }
 static void GaStart(int i) {
     const GAct &a = GACTS[i]; int me = Me(); g_ga = {}; g_ga.i = i; g_ga.from = Pos(me); g_ga.fromH = N<float>(N_GET_ENTITY_HEADING, me); g_ga.step = GS_ON; Vec3 floor = V3(a.x, a.y, a.fl + 1.f);
@@ -122,9 +129,9 @@ static void GaStart(int i) {
         N(N_TASK_PLAY_ANIM, me, dict, "base", 8.f, -8.f, -1, 1, 0.f, 0, 0, 0);
         if (a.kind == 'B') { N(N_SET_ENTITY_HEALTH, me, N<int>(N_GET_ENTITY_MAX_HEALTH, me), 0); if (g_drinks) { g_drinks = 0; DrunkApply(); } Save(); Wait(1200); Notify("You had a rest: health restored. ~g~Game saved."); } GaCam(V3(a.x, a.y, a.z + 0.35f), a.h, 1.5f); GaFade(false); return; }
     case 'A': { GaFade(true); const char *d = IsFemale() ? "ANIM@AMB@YACHT@JACUZZI@SEATED@FEMALE@VARIATION_01@" : "ANIM@AMB@YACHT@JACUZZI@SEATED@MALE@VARIATION_01@"; bool ok = LoadAnimDict(d); GaPut(V3(a.x, a.y, a.z + 1.f), a.h, true); N(N_SET_ENTITY_COLLISION, me, 0, 0);
-        if (ok) { N(N_FREEZE_ENTITY_POSITION, me, 0); GaScene(ActAhead(V3(a.x, a.y, a.z + g_bathUp), a.h, g_bathFwd), std::fmod(a.h + g_bathTurn, 360.f), d, "BASE", true, 1000.f); } else N(N_TASK_START_SCENARIO_AT_POSITION, me, "PROP_HUMAN_SEAT_SUNLOUNGER", a.x, a.y, a.z, a.h, 0, 1, 1); GaFx("ent_amb_shower_steam", 0, V3(a.x, a.y, a.z + 0.1f), 0.f, a.h, 0.8f); g_ga.wet = true; GaCam(V3(a.x, a.y, a.z + 0.5f), a.h, 1.1f); GaFade(false); return; }
-    case 'S': { GaFade(true); GaPut(floor, a.h, true); bool f = IsFemale(); GaPlay(f ? "mp_safehouseshower@female@" : "mp_safehouseshower@male@", f ? "shower_idle_a" : "male_shower_idle_a", -1, 1); N(N_SET_PED_WETNESS_HEIGHT, me, 2.f); Vec3 w = ActAhead(floor, a.h, 0.3f);
-        GaFx("ent_amb_shower", 0, V3(w.x, w.y, a.fl + 2.05f), -45.f, a.h + 180.f, 1.f); GaFx("ent_amb_shower_steam", 1, V3(a.x, a.y, a.fl + 0.05f), 0.f, a.h, 1.f); g_ga.wet = true; GaCam(V3(a.x, a.y, a.fl + 1.25f), a.h, 0.5f); GaFade(false); return; }
+        if (ok) { N(N_FREEZE_ENTITY_POSITION, me, 0); GaScene(ActAhead(V3(a.x, a.y, a.z + g_bathUp), a.h, g_bathFwd), std::fmod(a.h + g_bathTurn, 360.f), d, "BASE", true, 1000.f); } else N(N_TASK_START_SCENARIO_AT_POSITION, me, "PROP_HUMAN_SEAT_SUNLOUNGER", a.x, a.y, a.z, a.h, 0, 1, 1); GaFx("ent_amb_shower_steam", 0, V3(a.x, a.y, a.z + 0.1f), 0.f, a.h, 0.8f, "scr_mp_house"); ShowerStrip(); g_ga.wet = true; GaCam(V3(a.x, a.y, a.z + 0.5f), a.h, 1.1f); GaFade(false); return; }
+    case 'S': { GaFade(true); GaPut(floor, a.h, true); bool f = IsFemale(); GaPlay(f ? "mp_safehouseshower@female@" : "mp_safehouseshower@male@", f ? "shower_idle_a" : "male_shower_idle_a", -1, 1); N(N_SET_PED_WETNESS_HEIGHT, me, 2.f); for (int k = 0; k < 3; ++k) { Vec3 w = ActAhead(floor, a.h + 120.f * k, 0.1f); GaFx("ent_sht_water", k == 0 ? 0 : k + 1, V3(w.x, w.y, a.fl + 2.12f), 0.f, 0.f, 1.f); }      // rain from the head: three sprays (ent_amb_shower cannot be seen in our rooms)
+        GaFx("ent_amb_shower_steam", 1, V3(a.x, a.y, a.fl + 0.05f), 0.f, a.h, 1.f, "scr_mp_house"); ShowerStrip(); g_ga.wet = true; GaCam(V3(a.x, a.y, a.fl + 1.25f), a.h, 0.5f); GaFade(false); return; }
     case 'G': GaPut(V3(a.x, a.y, a.z + 1.f), a.h, true); GaPlay(IsFemale() ? "move_f@jogger" : "move_m@jogger", "run", -1, 1); return;
     case 'Q': { GaFade(true); N(N_SET_ENTITY_COLLISION, me, 0, 0); Vec3 b = ActAhead(V3(a.x, a.y, a.z + g_gymUp), a.h, g_gymFwd); GaPut(b, std::fmod(a.h + g_gymTurn, 360.f), true); GaPlay("amb@prop_human_seat_muscle_bench_press@idle_a", "idle_a", -1, 1); g_ga.prop = GaHold("prop_barbell_100kg", 28422); Wait(300); GaFade(false); return; }      // the scenarios are for the beach's musclemen only: their animations, then
     case 'R': N(N_SET_ENTITY_HEADING, me, a.h); GaPlay("amb@world_human_muscle_free_weights@male@barbell@base", "base", -1, 1); g_ga.prop = GaHold("prop_curl_bar_01", 28422); return;
@@ -189,6 +196,7 @@ static void ActivitiesTick() {
         const GAct &a = GACTS[g_ga.i]; if (Dead(me) || Dist(mp, V3(a.x, a.y, a.z)) > 6.f) { GaEnd(false); return; } g_noPauseUntil = std::max(g_noPauseUntil, a.kind == 'X' || a.kind == 'E' || a.kind == 'N' ? now + 200 : 0);
         if (ComputerOn()) return; if (g_menuOpen) return; bool e = JustPressed(51);
         if (g_ga.step == GS_WALK) { Vec3 v = N<Vec3>(N_GET_ENTITY_VELOCITY, me); if (now > g_ga.until || (now > g_ga.until - 1300 && std::fabs(v.x) + std::fabs(v.y) < 0.05f)) GaSit(true); return; }
+        if (g_ga.look > 0 && now > g_ga.look) { g_ga.look = -1; GaLook(); }
         if (g_ga.step == GS_ENTER) { if (GaSceneDone()) GaSit(false); return; }
         if (g_ga.step == GS_EXIT) {
             bool done = GaSeat(a.kind) ? GaSceneDone(0.9f) : a.kind == 'J' ? GaSceneDone() : false; if (!done && now < g_ga.until) return; char k = a.kind; GaEnd(false);

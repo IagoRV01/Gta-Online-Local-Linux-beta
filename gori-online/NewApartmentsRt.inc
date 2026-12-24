@@ -218,6 +218,8 @@ static void NaptHideApply(const NaptHide *h, bool on) {
             if (on) N(N_CREATE_MODEL_HIDE, p->x, p->y, p->z, 250.f, Joaat(m), 1);
             else N(N_REMOVE_MODEL_HIDE, p->x, p->y, p->z, 250.f, Joaat(m), 0);
         }
+    // in its place the same tower cut a storey under the flat, with a roof (IslandBuilder Towers.cs): without it, a hole to nothing under the window
+    char cut[48]; std::snprintf(cut, sizeof cut, "islaneon_tower_%s", h->id); if (on) N(N_REQUEST_IPL, cut); else N(N_REMOVE_IPL, cut);
     Log("napt %s: facade panels %s", h->id, on ? "hidden" : "back");
 }
 // our night models (IslandBuilder NightLights.cs, Kit.cs: lit windows, LED lines of the towers and Isla Neon): one script map,

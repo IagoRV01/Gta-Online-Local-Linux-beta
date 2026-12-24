@@ -125,17 +125,26 @@ static void DrunkTick() {
 }
 
 // ---------------------------------------------------------------- the activities
-// the running shower: GTA Online's own effects (ob_mp_shower_med: ent_amb_shower from the head, 45 degrees down, and
-// ent_amb_shower_steam at the feet), from the core particle asset
-static int g_showerFx[2] = {0, 0};
+// the running shower: rain from the head (core, ent_sht_water: Online's ent_amb_shower cannot be seen in our rooms) and Online's steam at the
+// feet (ent_amb_shower_steam, only in scr_mp_house)
+static int g_showerFx[4] = {0, 0, 0, 0};
+// nobody showers dressed: down to the underwear (Online's own characters; the three of the story only lose hat and glasses), and
+// everything back on afterwards
+static std::string OutfitNow(); static void OutfitWear(const std::string &s); static std::string g_showerWear;
+static void ShowerStrip() {
+    int me = Me(); if (!g_showerWear.empty()) return; g_showerWear = OutfitNow(); for (int p = 0; p < 8; ++p) N(N_CLEAR_PED_PROP, me, p, 0);
+    bool f = IsFemale(); if (!f && (uint32_t)N<int>(N_GET_ENTITY_MODEL, me) != Joaat("mp_m_freemode_01")) return;
+    const int C[][2] = {{1, 0}, {3, 15}, {4, f ? 15 : 61}, {5, 0}, {6, f ? 35 : 34}, {7, 0}, {8, 15}, {9, 0}, {10, 0}, {11, 15}}; for (auto &c : C) N(N_SET_PED_COMPONENT_VARIATION, me, c[0], c[1], 0, 0);
+}
+static void ShowerDress() { if (g_showerWear.empty()) return; OutfitWear(g_showerWear); g_showerWear.clear(); }
 static void ShowerFx(const NewAptAct &a, bool on) {
     for (int &f : g_showerFx) if (f) { N(N_STOP_PARTICLE_FX_LOOPED, f, 0); f = 0; }
     if (!on) return;
-    float r = a.h * 0.0174533f, fx = -std::sin(r), fy = std::cos(r);   // the way the ped faces
-    for (const char *asset : {"core", "scr_mp_house"}) {
-        N(N_REQUEST_NAMED_PTFX_ASSET, asset);
-        for (int k = 0; k < 100 && !NB(N<int>(N_HAS_NAMED_PTFX_ASSET_LOADED, asset)); ++k) Wait(20);
-        if (!g_showerFx[0]) { N(N_USE_PARTICLE_FX_ASSET, asset); g_showerFx[0] = N<int>(N_START_PARTICLE_FX_LOOPED_AT_COORD, "ent_amb_shower", a.x + fx * 0.3f, a.y + fy * 0.3f, a.z + 2.05f, -45.f, 0.f, a.h + 180.f, 1.f, 0, 0, 0, 1); }
+
+    for (const char *asset : {"scr_mp_house"}) {
+        N(N_REQUEST_NAMED_PTFX_ASSET, asset); N(N_REQUEST_NAMED_PTFX_ASSET, "core");
+        for (int k = 0; k < 100 && (!NB(N<int>(N_HAS_NAMED_PTFX_ASSET_LOADED, asset)) || !NB(N<int>(N_HAS_NAMED_PTFX_ASSET_LOADED, "core"))); ++k) Wait(20);
+        if (!g_showerFx[0]) for (int k = 0; k < 3; ++k) { float t = (a.h + 120.f * k) * 0.0174533f; N(N_USE_PARTICLE_FX_ASSET, "core"); g_showerFx[k == 0 ? 0 : k + 1] = N<int>(N_START_PARTICLE_FX_LOOPED_AT_COORD, "ent_sht_water", a.x - std::sin(t) * 0.1f, a.y + std::cos(t) * 0.1f, a.z + 2.12f, 0.f, 0.f, 0.f, 1.f, 0, 0, 0, 1); }
         if (!g_showerFx[1]) { N(N_USE_PARTICLE_FX_ASSET, asset); g_showerFx[1] = N<int>(N_START_PARTICLE_FX_LOOPED_AT_COORD, "ent_amb_shower_steam", a.x, a.y, a.z + 0.05f, 0.f, 0.f, a.h, 1.f, 0, 0, 0, 1); }
         Log("shower fx (%s): water %d steam %d", asset, g_showerFx[0], g_showerFx[1]);
         if (g_showerFx[0] && g_showerFx[1]) break;
@@ -143,7 +152,7 @@ static void ShowerFx(const NewAptAct &a, bool on) {
 }
 static void ActEnd(bool snapBack) {
     int me = Me();
-    if (g_actKind == 'S') ShowerFx(NEW_APT_ACTS[g_act >= 0 ? g_act : 0], false);
+    if (g_actKind == 'S') { ShowerFx(NEW_APT_ACTS[g_act >= 0 ? g_act : 0], false); ShowerDress(); }
     if (g_actKind == 'B' || g_actKind == 'S') {
         N(N_CLEAR_PED_TASKS_IMMEDIATELY, me);
         N(N_FREEZE_ENTITY_POSITION, me, 0);
@@ -205,7 +214,7 @@ static void ActStart(int i) {
         const char *dict = f ? "mp_safehouseshower@female@" : "mp_safehouseshower@male@";
         if (LoadAnimDict(dict)) N(N_TASK_PLAY_ANIM, me, dict, f ? "shower_idle_a" : "male_shower_idle_a", 8.f, -8.f, -1, 1, 0.f, 0, 0, 0);
         N(N_SET_PED_WETNESS_HEIGHT, me, 2.0f);
-        ShowerFx(a, true);
+        ShowerStrip(); ShowerFx(a, true);
         N(N_DO_SCREEN_FADE_IN, 500);
         g_actUntil = Now() + 9000;
         break;

@@ -194,5 +194,7 @@ Game kitchen units, bookcases, wardrobes, beds, basins and showers are swapped f
 - **Terraces on a slope**: `RimDepth` (Land.cs) takes the wall under a paving down to the ground.
 - **Tower flats**: the plugin hides the whole tower while you are inside (`NAPT_HIDE`), or its cornices and rails hang in the air outside the glass. `CLASH_LIST=1 ... aptclash`
   on the BC-250 lists the models that overlap each flat.
+  In its place the script map `islaneon_tower_<id>` (Towers.cs) shows the same tower cut 3.4 m under the flat's floor with a roof over the cut. It needs `rockstar/towers`:
+  `xml x64i.rpf <dir> dt1_09_building_01.ydr dt1_10_build1.ydr dt1_12_build2.ydr`, `x64j` `hw1_02_bld3x.ydr`, `x64l` `kt1_02_skyscraper.ydr kt1_05_01.ydr`, `x64m` `sm_13_bld2.ydr sm_15_bld2.ydr`.
 - **Planning board** (`'P'` in `CustomApts.cs`): needs 4.2 m of bare wall 0.6 m in front of the spot.
 - `scripts/bc250_tour.sh` holds the game (SIGSTOP) when it is hot. If a picture list comes back with the same picture every time, look whether the game is still held.

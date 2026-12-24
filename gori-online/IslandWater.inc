@@ -56,7 +56,7 @@ static float LavaDepth(const Vec3 &p) {      // > 0: over the lava, metres in fr
     float dx = p.x - ISLAND_CRATER[0], dy = p.y - ISLAND_CRATER[1], d = ISLAND_CRATER[3] - std::sqrt(dx * dx + dy * dy); if (d > 0 && p.z < ISLAND_CRATER[2] + 1.1f) return d;
     return -1.f;
 }
-static float g_smokeK = 4.f, g_smokeUp = 10.f; static int g_lavaFx[8] = {0}; static int g_lavaFxT = 0;
+static float g_smokeK = 1.f, g_smokeUp = 4.6f; static int g_lavaFx[8] = {0}; static int g_lavaFxT = 0;
 static void LavaBurnPed(int ped, bool me) {
     if (!Exists(ped) || Dead(ped)) return; Vec3 p = Pos(ped); p.z -= 1.f; if (N<int>(N_GET_VEHICLE_PED_IS_IN, ped, 0)) return; float d = LavaDepth(p); if (d <= 0) return;
     if (!NB(N<int>(N_IS_ENTITY_ON_FIRE, ped))) N(N_START_ENTITY_FIRE, ped);
@@ -80,7 +80,7 @@ static void LavaTick(const Vec3 &mp, int now) {      // every 250 ms near the is
     if (now < g_lavaFxT) return; g_lavaFxT = now + 2000; const char *A[1] = {"core"};
     for (const char *a : A) N(N_REQUEST_NAMED_PTFX_ASSET, a); for (const char *a : A) if (!NB(N<int>(N_HAS_NAMED_PTFX_ASSET_LOADED, a))) return;
     struct Fx { int asset; const char *name; float dx, dy, dz, scale; };      // two thin wisps off the lake: a volcano asleep, not a chimney
-    static const Fx FX[] = {{0, "ent_amb_smoke_factory_white", 5, 3, 0, 1.f}, {0, "ent_amb_smoke_factory_white", -8, -6, 0, 0.7f}};
+    static const Fx FX[] = {{0, "ent_amb_smoke_foundry", 3, 2, 0, 2.6f}, {0, "ent_amb_smoke_foundry", -8, -6, 0, 1.7f}};
     for (int i = 0; i < ISL_CNT(FX); ++i) {
         if (g_lavaFx[i] && NB(N<int>(N_DOES_PARTICLE_FX_LOOPED_EXIST, g_lavaFx[i]))) continue; const Fx &f = FX[i]; const float *v = ISLAND_CRATER;
         N(N_USE_PARTICLE_FX_ASSET, A[f.asset]); g_lavaFx[i] = N<int>(N_START_PARTICLE_FX_LOOPED_AT_COORD, f.name, v[0] + f.dx, v[1] + f.dy, v[2] + f.dz + g_smokeUp, 0.f, 0.f, 0.f, f.scale * g_smokeK, 0, 0, 0, 0);

@@ -23,6 +23,9 @@ drawn without physics and are no "objects"); or in the flats, which have styles,
   pelvis 0.59 over the origin and 0.06-0.19 in front of it, ankles 0.10 over it.
 - `PROP_HUMAN_SEAT_BENCH`: the body rests 0.5 over the ground whatever the seat's height. On a lower seat the origin goes to floor + 0.5,
   otherwise the shoes sink into the ground.
+- Effects: a handle of 0 means the effect is not in that asset. The shower's (`ent_amb_shower`, `ent_amb_shower_steam`) are in `scr_mp_house`, not `core`.
+- Showers and baths take the clothes off (`ShowerStrip`/`ShowerDress` in AptActs.inc) and put the same ones back on.
+- Sitting against a wall: `GaLook` turns the camera to the side with room.
 - The muscle scenarios (bench press, free weights) do not start for the player: their animations are played instead.
 
 ## Docks and wheel

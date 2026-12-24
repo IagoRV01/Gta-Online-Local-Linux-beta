@@ -528,7 +528,7 @@ static partial class Build
         if (Environment.GetEnvironmentVariable("ISLA_INT") != "1") { BuildRoadsAndLots(); BuildTown(); BuildIsle(); FinishPavings(); LowerUnderPavings(); BuildTerrain(); LightRoads(); Barriers(); BuildNature(); StandUp(); ClearWalks(); }   // ISLA_INT=1: only the interiors and the city (looking at rooms)
         Console.WriteLine($"island {sw.ElapsedMilliseconds} ms");
         string here = Path.GetDirectoryName(Path.GetFullPath(json));
-        if (Environment.GetEnvironmentVariable("ISLA_LAND") != "1") { BuildPlaza(here); BuildMhc(); BuildAnnex(); BuildHawick(here); PlaceApartments(); RoomExtras(); }   // the plaza first: the doors take its heights
+        if (Environment.GetEnvironmentVariable("ISLA_LAND") != "1") { BuildPlaza(here); BuildMhc(); BuildAnnex(); BuildHawick(here); PlaceApartments(); BuildTowers(Path.GetDirectoryName(Path.GetFullPath(json))); RoomExtras(); }   // the plaza first: the doors take its heights
         if (Environment.GetEnvironmentVariable("ISLA_NOCOLL") == "1") Colls.Clear();   // debugging: no collisions
         if (Environment.GetEnvironmentVariable("ISLA_MINI") == "1")   // debugging: one terrain chunk only, no collisions
         {
@@ -595,6 +595,7 @@ static partial class Build
         }
         Console.WriteLine($"t interiors {sw.ElapsedMilliseconds}");
         WriteG21(Path.GetDirectoryName(Path.GetFullPath(json)), files);
+        WriteTowers(Path.GetDirectoryName(Path.GetFullPath(json)), files, sizes);   // the towers cut under our flats (Towers.cs)
         WriteHW27(Path.GetDirectoryName(Path.GetFullPath(json)), files);   // the Hawick block's ground without the site and its hoarding (HW27.cs)   // the block's west strip back, trimmed (G21.cs)   // Rockstar interiors under our names (RockstarClones.cs)
         if (Environment.GetEnvironmentVariable("ISLA_TESTENT") == "1")   // debugging: a few entities next to Michael's house
         {
