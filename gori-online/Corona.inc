@@ -29,7 +29,7 @@ struct CoronaDef {
     std::string type = "Mission"; int icon = 0;  // the details card: the job's type and its icon
     int minPlayers = 1, rank = 0;
     std::vector<CoronaOpt> mine;                 // each player's own choices, on the READY page
-    bool community = false;                      // a race made by players (Menyoo files)
+    bool community = false; std::string author;  // a race made by players (Menyoo files); who made it in the Creator
     std::function<void(CoronaDef &)> onMine;     // they changed, or were confirmed
     std::function<void(CoronaDef &, std::string &, int &)> car;   // a race: the vehicle and colour chosen, shown on its grid
     Vec3 stage{}; float stageH = 0.f;            // where it stands
@@ -114,7 +114,12 @@ static void CoronaCarTick(bool want) {
     if (g_cor.cam) {
         float a = g_cor.def.stageH * 0.0174533f + 2.4f + (Now() - g_corCar.at) * 0.00012f;
         Vec3 c = g_corCar.veh && Exists(g_corCar.veh) ? Pos(g_corCar.veh) : s;
-        N(N_SET_CAM_COORD, g_cor.cam, c.x + std::sin(a) * 6.4f, c.y + std::cos(a) * 6.4f, c.z + 1.5f);
+        float d = 6.4f;   // a car; further off for a truck, a boat or an aircraft
+        if (g_corCar.veh && Exists(g_corCar.veh)) {
+            Vec3 mn{}, mx{}; N(N_GET_MODEL_DIMENSIONS, N<uint32_t>(N_GET_ENTITY_MODEL, g_corCar.veh), &mn, &mx);
+            d = std::max(6.4f, std::min(30.f, std::max(mx.y - mn.y, mx.x - mn.x) * 1.35f));
+        }
+        N(N_SET_CAM_COORD, g_cor.cam, c.x + std::sin(a) * d, c.y + std::cos(a) * d, c.z + d * 0.235f);
         N(N_POINT_CAM_AT_COORD, g_cor.cam, c.x, c.y, c.z + 0.95f);
         N(N_SET_CAM_FOV, g_cor.cam, 45.f);
     }
@@ -222,6 +227,12 @@ static void CoronaLaunch() {
     auto play = g_cor.def.onPlay;
     if (crew.empty() && g_cor.def.solo) { if (g_cor.jobOpen) { CoronaCancelJob(); Wait(250); } }   // nobody came
     else if (g_cor.def.startLobby) { auto start = g_cor.def.startLobby; play = [start](const std::vector<int> &) { start(); }; }
+    if (!g_cor.def.key.empty()) {   // Recently Played Jobs
+        std::string k = g_cor.def.key;
+        g_recentJobs.erase(std::remove(g_recentJobs.begin(), g_recentJobs.end(), k), g_recentJobs.end());
+        g_recentJobs.insert(g_recentJobs.begin(), k);
+        if (g_recentJobs.size() > 10) g_recentJobs.resize(10);
+    }
     N(N_DO_SCREEN_FADE_OUT, 400); Wait(450);
     CoronaCarTick(false);
     FeClose();
@@ -380,32 +391,19 @@ static void CoronaDrawResults() {
     if (JobCelebrating()) return;   // the end screen first
     N(N_HIDE_HUD_AND_RADAR_THIS_FRAME);
     static const int THEME[4][3] = {{44, 94, 159}, {197, 44, 132}, {178, 40, 40}, {72, 140, 60}};
-    const int *tc = THEME[std::max(0, std::min(3, g_cor.def.theme))];
-    const float L = 0.162f, W = 0.225f, G = 0.002f, top = 0.185f;
-    Text(g_cor.def.title, L, 0.085f, 0.75f, 4, 255, 255, 255, 255, 1);
     {
-        float x = L, w = 3 * W + 2 * G, y = top;
-        Text(g_cor.passed ? "~g~PASSED" : "~r~FAILED" + std::string(g_cor.why.empty() ? "" : "~s~  " + g_cor.why), L, 0.135f, 0.4f, 0, 255, 255, 255, 255, 1);
-        Rect(x + w / 2, y + 0.0145f, w, 0.029f, 44, 94, 159, 255);
-        const char *cols[] = {"POSITION", "KILLS", "DEATHS", "RP", "CASH"};
-        const float cx[] = {x + 0.006f, x + w * 0.52f, x + w * 0.64f, x + w * 0.76f, x + w * 0.9f};
-        Text(cols[0], cx[0], y + 0.004f, 0.3f, 0, 255, 255, 255, 255, 1);
-        for (int i = 1; i < 5; ++i) Text(cols[i], cx[i], y + 0.004f, 0.3f, 0, 255, 255, 255, 255, 0);
-        y += 0.031f;
-        int pos = 1;
+        std::vector<JobBoardRow> rows; int pos = 1;
         for (auto &r : g_cor.results) {
-            Rect(x + w / 2, y + 0.0185f, w, 0.035f, r.me ? tc[0] : 0, r.me ? tc[1] : 0, r.me ? tc[2] : 0, r.me ? 220 : 170);
-            Text(std::to_string(pos++) + "   " + r.name, cx[0], y + 0.007f, 0.32f, 0, 255, 255, 255, 255, 1);
-            Text(std::to_string(r.rank), x + w * 0.44f, y + 0.007f, 0.3f, 0, 255, 255, 255, 255, 0);
-            Text(std::to_string(r.kills), cx[1], y + 0.007f, 0.32f, 0, 255, 255, 255, 255, 0);
-            Text(std::to_string(r.deaths), cx[2], y + 0.007f, 0.32f, 0, 255, 255, 255, 255, 0);
-            Text(std::to_string(r.rp), cx[3], y + 0.007f, 0.32f, 0, 255, 255, 255, 255, 0);
-            Text(Money(r.cash), cx[4], y + 0.007f, 0.32f, 0, 114, 204, 114, 255, 0);
-            y += 0.037f;
+            JobBoardRow row; row.me = r.me;
+            row.cells = {std::to_string(pos++) + "   " + r.name, std::to_string(r.kills), std::to_string(r.deaths), std::to_string(r.rp), Money(r.cash)};
+            rows.push_back(row);
         }
+        JobBoard(g_cor.def.title, g_cor.passed ? "~g~PASSED" : "~r~FAILED" + std::string(g_cor.why.empty() ? "" : "~s~  " + g_cor.why), THEME[std::max(0, std::min(3, g_cor.def.theme))],
+                 {{"POSITION", 0.f}, {"KILLS", 0.52f}, {"DEATHS", 0.64f}, {"RP", 0.76f}, {"CASH", 0.9f}}, rows, 4);
         int left = std::max(0, (g_cor.resultsUntil - Now()) / 1000);
-        Text("Continue (0:" + std::string(left < 10 ? "0" : "") + std::to_string(left) + ")", L + w, 0.9f, 0.35f, 0, 255, 255, 255, 255, 2, L + w);
-        if (g_cor.retry) Text("Quick Restart (Space / X)", L, 0.9f, 0.35f, 0, 255, 255, 255, 255, 1);
+        std::vector<std::pair<int, std::string>> keys = {{201, "Continue (0:" + std::string(left < 10 ? "0" : "") + std::to_string(left) + ")"}};
+        if (g_cor.retry) keys.push_back({22, "Quick Restart"});
+        Buttons(keys);
         return;
     }
 }
@@ -421,12 +419,12 @@ static std::vector<std::string> g_corHelp;   // each row's help
 
 static void CoronaDetails(const CoronaDef &d, std::vector<FeDetail> &out) {   // the details card's rows
     std::string span = d.minPlayers == d.maxPlayers ? std::to_string(d.maxPlayers) : std::to_string(std::max(d.solo ? 1 : 2, d.minPlayers)) + "-" + std::to_string(d.maxPlayers);
-    out.push_back({"Created By", d.community ? "Community" : "Rockstar Games", -1});
+    out.push_back({"Created By", d.community ? d.author.empty() ? "Community" : d.author : "Rockstar Games", -1});
     out.push_back({"Type", d.type, d.icon});
     out.push_back({"Players", span, -1});
     if (d.rank) out.push_back({"Rank", std::to_string(d.rank), -1});
     if (d.payout) out.push_back({"Cash", Money(d.payout), -1});
-    if (d.at.x != 0.f || d.at.y != 0.f) {
+    if ((d.at.x != 0.f || d.at.y != 0.f) && Dist2(Pos(Me()), d.at) > 3.f) {   // a heist is planned where you stand: it has no place to show
         std::string z = Label(N<const char *>(N_GET_NAME_OF_ZONE, d.at.x, d.at.y, d.at.z));
         if (!z.empty()) out.push_back({"Area", z, -1});
         char km[24]; std::snprintf(km, sizeof km, "%.2f km", Dist2(Pos(Me()), d.at) / 1000.f);
@@ -478,6 +476,7 @@ static FeView CoronaView() {
         for (int i = 0; i < (int)d.opts.size(); ++i) { FeRow r; r.type = 0; r.label = d.opts[i].name; r.value = d.opts[i].values[d.opts[i].sel]; row(CA_OPT, i, r, d.opts[i].desc); }
         FeRow c; c.type = 2; c.label = "Confirm Settings"; row(CA_CONFIRM, 0, c, "Confirm the settings and go on to invite players.");
         v.card = d.title; v.verified = !d.community;
+        JobPhoto(JobPhotoIdOf(d.key, d.title), v.txd, v.tex);
         CoronaDetails(d, v.details);
     } else if (g_cor.page == CRP_INVITE || g_cor.page == CRP_MEMBER) {
         v.page = FEP_LOBBY;
@@ -541,12 +540,14 @@ static FeView CoronaView() {
 }
 static bool CoronaAsk(const char *line, const char *ours) {   // the game's own alert screen: yes or no
     FeClose();
-    std::string text = FeText(line, ours);
+    bool known = *line && !Label(line).empty();
     int t0 = Now(); bool yes = false;
     while (true) {
         for (int c = 0; c < 360; ++c) N(N_DISABLE_CONTROL_ACTION, 0, c, 1);
         N(N_HIDE_HUD_AND_RADAR_THIS_FRAME);
-        N(N_SET_WARNING_MESSAGE_WITH_HEADER, "GLOBAL_ALERT_DEFAULT", "STRING", 36, "", 0, -1, text.c_str(), 0, 1, 0);
+        // "Confirm", as fmmc_launcher asks. Substring flag 1: the text is literal (a player's name in the scripts); 0 takes it for a label
+        if (known) N(N_SET_WARNING_MESSAGE_WITH_HEADER, "FM_CSC_QUIT", line, 36, 0, 0, -1, 0, 0, 1, 0);
+        else N(N_SET_WARNING_MESSAGE_WITH_HEADER_AND_SUBSTRING_FLAGS, "FM_CSC_QUIT", "STRING", 36, "", 0, -1, 1, ours, 0, 1, 0);
         Wait(0);
         if (Now() - t0 < 300) continue;
         auto rel = [](int c) { return NB(N<int>(N_IS_CONTROL_JUST_RELEASED, 2, c)) || NB(N<int>(N_IS_DISABLED_CONTROL_JUST_RELEASED, 2, c)); };

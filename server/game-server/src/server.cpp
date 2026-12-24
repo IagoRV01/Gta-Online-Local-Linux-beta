@@ -37,7 +37,7 @@ bool Server::Start(const ServerConfig &cfg, Storage *storage) {
     if (cfg.bind == "0.0.0.0" || cfg.bind.empty()) addr.host = ENET_HOST_ANY;
     else if (enet_address_set_host_ip(&addr, cfg.bind.c_str()) != 0) { LOGE("net", "-", "bad bind address %s", cfg.bind.c_str()); return false; }
     addr.port = (enet_uint16)cfg.port;
-    host_ = enet_host_create(&addr, (size_t)cfg.maxPlayers + 2, kNumChannels, 0, 0);   // +2: room to send polite rejects
+    host_ = enet_host_create(&addr, 34, kNumChannels, 0, 0);   // the most the host may set (32), +2: room to send polite rejects
     if (!host_) { LOGE("net", "-", "cannot bind UDP %s:%d (port in use?)", cfg.bind.c_str(), cfg.port); return false; }
     host_->maximumPacketSize = kMaxPacket;
     LOGI("net", "-", "listening on UDP %s:%d, tick %d Hz, max %d players, protocol v%d", cfg.bind.c_str(), cfg.port, cfg.tickRate, cfg.maxPlayers, kProtocolVersion);
@@ -57,7 +57,7 @@ bool Server::Start(const ServerConfig &cfg, Storage *storage) {
 void Server::Run(volatile bool &stop) {
     const int tickMs = 1000 / (cfg_.tickRate > 0 ? cfg_.tickRate : 20);
     long long next = WallMs();
-    while (!stop) {
+    while (!stop && !wantStop_) {
         ENetEvent ev;
         // service until the next tick is due
         int wait = (int)(next - WallMs());
@@ -255,6 +255,22 @@ void Server::OnPacket(ENetPeer *peer, const uint8_t *data, size_t size, uint8_t 
             if (c.authed && !c.camera) HandlePlayerMessage(c, m);
             break;
         }
+        case MsgType::CreationPublish: {
+            CreationPublishMsg m;
+            if (!Get(r, m)) return malformed("CreationPublish");
+            if (c.authed && !c.camera) HandleCreationPublish(c, m);
+            break;
+        }
+        case MsgType::CreationDelete:
+        case MsgType::CreationRequest: {
+            CreationIdMsg m;
+            if (!Get(r, m)) return malformed("CreationId");
+            if (c.authed && !c.camera) { if (h.type == MsgType::CreationDelete) HandleCreationDelete(c, m.id); else HandleCreationRequest(c, m.id); }
+            break;
+        }
+        case MsgType::CreationListRequest:
+            if (c.authed && !c.camera) SendCreations(&c);
+            break;
         case MsgType::JobUpdate: {
             JobUpdateMsg m;
             if (!Get(r, m)) return malformed("JobUpdate");
@@ -387,8 +403,17 @@ void Server::HandleAuth(Client &c, const AuthMsg &m) {
     AuthResultMsg res;
     auto player = db_->FindPlayer(m.name);
     if (player) {
-        if (player->banned) return Reject(c, RejectCode::Banned, "banned");
-        if (m.token.empty() || sha256::Hex(m.token) != player->tokenHash) {
+        if (player->banned) return Reject(c, RejectCode::Banned, "The host does not let you in.");
+        if (auto k = kickedUntil_.find(player->uuid); k != kickedUntil_.end()) {
+            if (WallMs() < k->second) return Reject(c, RejectCode::Kicked, "The host took you out of the session.");
+            kickedUntil_.erase(k);
+        }
+        if (player->tokenHash.empty()) {   // the host let this name in from a new PC
+            res.newToken = sha256::RandomToken();
+            if (!db_->SetToken(player->uuid, sha256::Hex(res.newToken))) return Reject(c, RejectCode::BadAuth, "could not renew the account");
+            db_->Event("token_renewed", player->uuid, AddressJson(c.address));
+            LOGI("session", m.name.c_str(), "a new token for a new PC, from %s", c.address.c_str());
+        } else if (m.token.empty() || sha256::Hex(m.token) != player->tokenHash) {
             db_->Event("auth_failed", player->uuid, AddressJson(c.address));
             return Reject(c, RejectCode::BadAuth, "wrong token for " + m.name);
         }
@@ -938,6 +963,36 @@ bool Server::GodEyeCommand(const std::string &v, const std::string &line) {
         SendTraffic(nullptr);
         return true;
     }
+    if (v == "drop" || v == "mark" || v == "move") {   // GodEye 2: places. "drop all|2 x y", "mark all|2 x y name", "mark all|2 clear", "move 2 x y [z]"
+        GodEyeActionMsg m;
+        m.kind = v == "drop" ? kGeDrop : v == "mark" ? kGeMark : kGeMove;
+        float x = 0, y = 0, z = 0;
+        int at = 0;
+        char place[64];
+        if (v == "mark" && rest == "clear") m.text.clear();
+        else {
+            if (std::sscanf(rest.c_str(), "%f %f %n", &x, &y, &at) != 2 || !std::isfinite(x) || !std::isfinite(y) || std::fabs(x) > 9000.f || std::fabs(y) > 9000.f) return false;
+            std::snprintf(place, sizeof place, "%.1f %.1f", x, y);
+            m.text = place;
+            std::string tail = at > 0 && at <= (int)rest.size() ? rest.substr((size_t)at) : "";
+            if (v == "move" && !tail.empty()) {
+                if (std::sscanf(tail.c_str(), "%f", &z) != 1 || !std::isfinite(z) || z < -200.f || z > 2500.f) return false;
+                std::snprintf(place, sizeof place, " %.1f", z);
+                m.text += place;
+            } else if (v == "mark" && !tail.empty()) m.text += " " + tail.substr(0, 40);
+            if (v == "mark") m.durationMs = 600000;
+        }
+        if (arg == "all") {
+            if (v == "move") return false;
+            for (auto &kv : clients_)
+                if (kv.second.authed && !kv.second.camera) SendGodEye(kv.second, m);
+            return true;
+        }
+        Client *c = ByNetId((uint16_t)std::atoi(arg.c_str()));
+        if (!c || !c->haveState) return false;
+        SendGodEye(*c, m);
+        return true;
+    }
     if (v == "notify" && arg == "all") {
         if (rest.empty()) return false;
         for (auto &kv : clients_)
@@ -965,6 +1020,11 @@ bool Server::GodEyeCommand(const std::string &v, const std::string &line) {
         m.kind = v == "drone" ? kGeDrone : v == "rcbomb" ? kGeRcBomb : kGeTaxis;
         int secs = std::atoi(rest.c_str());
         m.durationMs = (uint32_t)(secs < 0 ? 0 : secs > 180 ? 180 : secs) * 1000u;
+    }
+    else if (v == "heli" || v == "spikes" || v == "emp" || v == "brakes" || v == "jam" || v == "swarm" || v == "heal") {   // "emp 2 8": seconds
+        m.kind = v == "heli" ? kGeHeli : v == "spikes" ? kGeSpikes : v == "emp" ? kGeEmp : v == "brakes" ? kGeBrakes : v == "jam" ? kGeJam : v == "swarm" ? kGeSwarm : kGeHeal;
+        int secs = std::atoi(rest.c_str());
+        m.durationMs = (uint32_t)(secs < 0 ? 0 : secs > 300 ? 300 : secs) * 1000u;
     }
     else if (v == "notify") {
         if (rest.empty()) return false;
@@ -1068,11 +1128,22 @@ bool Server::AdminCommand(const std::string &line) {
         LOGI("admin", "-", "%s: %s", line.c_str(), ok ? "ok" : "rejected");
         return ok;
     }
-    if (v == "wanted" || v == "alert" || v == "roadblock" || v == "notify" || v == "traffic" || v == "drone" || v == "rcbomb" || v == "taxis") {
+    if (v == "wanted" || v == "alert" || v == "roadblock" || v == "notify" || v == "traffic" || v == "drone" || v == "rcbomb" || v == "taxis" ||
+        v == "heli" || v == "spikes" || v == "emp" || v == "brakes" || v == "jam" || v == "swarm" || v == "drop" || v == "mark" || v == "move" || v == "heal") {
         bool ok = GodEyeCommand(v, line);
         LOGI("admin", "-", "%s: %s", line.c_str(), ok ? "ok" : "rejected");
         if (ok) db_->Event("godeye", "", "{\"command\":\"" + JsonEsc(line.substr(0, 160)) + "\"}");
         return ok;
+    }
+    if (v == "kick" || v == "ban" || v == "unban" || v == "give" || v == "newpc" || v == "set") {
+        size_t at = line.find(' ');
+        std::string rest = at == std::string::npos ? "" : line.substr(at + 1);
+        at = rest.find(' ');
+        std::string tail = at == std::string::npos ? "" : rest.substr(at + 1);
+        bool done = HostCommand(v, rest.substr(0, at), tail);
+        LOGI("admin", "-", "%s: %s", line.c_str(), done ? "ok" : "rejected");
+        if (done) db_->Event("admin", "", "{\"command\":\"" + JsonEsc(line.substr(0, 100)) + "\"}");
+        return done;
     }
     bool ok = true;
     if (v == "time" && std::sscanf(line.c_str(), "%*s %d %d", &a, &b) >= 1) clock_.Set(a, b);
@@ -1092,6 +1163,78 @@ bool Server::AdminCommand(const std::string &line) {
         SendWorld(nullptr);
     }
     return ok;
+}
+
+// ---------------------------------------------------------------- the host app (2026-12-23)
+
+// kick <account> [seconds] | ban <account> | unban <account> | give <account> wallet|bank <amount, may be negative> |
+// newpc <account> (its next login gets a new token) | set pvp|registration on|off | set max_players <n>
+bool Server::HostCommand(const std::string &v, const std::string &arg, const std::string &rest) {
+    if (v == "set") {
+        if (arg == "pvp" && (rest == "on" || rest == "off")) { cfg_.pvp = rest == "on"; return true; }
+        if (arg == "registration" && (rest == "on" || rest == "off")) { cfg_.allowRegistration = rest == "on"; return true; }
+        int n = std::atoi(rest.c_str());
+        if (arg == "max_players" && n >= 1 && n <= 32) { cfg_.maxPlayers = n; return true; }
+        return false;
+    }
+    Client *on = nullptr;
+    for (auto &kv : clients_) if (kv.second.authed && kv.second.playerUuid == arg) on = &kv.second;
+    if (v == "kick") {
+        int secs = rest.empty() ? 60 : std::atoi(rest.c_str());
+        if (!on || secs < 0 || secs > 86400) return false;
+        kickedUntil_[arg] = WallMs() + secs * 1000LL;
+        Reject(*on, RejectCode::Kicked, "The host took you out of the session.");
+        return true;
+    }
+    if (v == "ban") {
+        if (!db_->SetBanned(arg, true)) return false;
+        if (on) Reject(*on, RejectCode::Banned, "The host does not let you in.");
+        return true;
+    }
+    if (v == "unban") { kickedUntil_.erase(arg); return db_->SetBanned(arg, false); }
+    if (v == "newpc") return !on && db_->ClearToken(arg);
+    if (v == "give") {
+        char acct[16] = {0};
+        long long n = 0;
+        if (std::sscanf(rest.c_str(), "%15s %lld", acct, &n) != 2 || n == 0 || n > 1000000000LL || n < -1000000000LL) return false;
+        bool bank = std::strcmp(acct, "bank") == 0;
+        if (!bank && std::strcmp(acct, "wallet") != 0) return false;
+        std::string cu = on ? on->characterUuid : "", err;
+        if (cu.empty()) for (auto &a : db_->ListAccounts()) if (a.uuid == arg) cu = a.characterUuid;
+        long long w = 0, b = 0;
+        if (cu.empty() || !db_->AdjustAccounts(cu, bank ? 0 : n, bank ? n : 0, "from the host", w, b, err)) return false;
+        if (on) {
+            wire::Writer mw;
+            Put(mw, MoneyResultMsg{0, true, w, b, ""});
+            Send(on->peer, mw, kChanEvents, true);
+        }
+        return true;
+    }
+    return false;
+}
+
+// every account and its character: {"uuid","name","banned","created","seen","visits","online":netId,"char":{...}}
+std::string Server::AccountsJson() {
+    std::string s = "[";
+    for (auto &a : db_->ListAccounts()) {
+        const Client *on = nullptr;
+        for (auto &kv : clients_) if (kv.second.authed && kv.second.playerUuid == a.uuid) on = &kv.second;
+        s += (s.size() > 1 ? ",{" : "{") + std::string("\"uuid\":\"") + a.uuid + "\",\"name\":\"" + JsonEsc(a.name) + "\",\"banned\":" + (a.banned ? "true" : "false") +
+             ",\"created\":\"" + a.createdAt + "\",\"seen\":\"" + a.lastSeenAt + "\",\"visits\":" + std::to_string(a.visits) + ",\"online\":" + std::to_string(on ? on->netId : 0) +
+             ",\"address\":\"" + (on ? JsonEsc(on->address) : "") + "\",\"camera\":" + (on && on->camera ? "true" : "false");
+        if (!a.characterUuid.empty()) {
+            json::Value j;
+            std::string err, extra;
+            if (json::Parse(a.profile, j, err)) {
+                if (const json::Value *st = j.Find("state")) extra += ",\"playSeconds\":" + std::to_string((long long)st->Num("playSeconds", 0)) + ",\"deaths\":" + std::to_string((long long)st->Num("deaths", 0));
+                if (const json::Value *m = j.Find("mods")) extra += ",\"mods\":\"" + JsonEsc(m->Str("gorionline", "")) + "\"";
+            }
+            s += ",\"char\":{\"name\":\"" + JsonEsc(a.characterName) + "\",\"female\":" + (a.model == "mp_f_freemode_01" ? "true" : "false") + ",\"money\":" + std::to_string(a.money) +
+                 ",\"bank\":" + std::to_string(a.bank) + ",\"vehicles\":" + std::to_string(a.vehicles) + extra + "}";
+        }
+        s += "}";
+    }
+    return s + "]";
 }
 
 // ---------------------------------------------------------------- economy (Phase 8)
@@ -1308,6 +1451,52 @@ void Server::HandleJobOpen(Client &c, const JobOpenMsg &m) {
     LOGI("jobs", c.name.c_str(), "opened %s %u \"%s\" (payout %u)", j.kind == kJobRace ? "race" : j.kind == kJobDeathmatch ? "deathmatch" : j.kind == kJobSurvival ? "survival" : j.kind == kJobScored ? "event" : "job", j.id, j.title.c_str(), j.payout);
     SendJobState(jobs_[j.id]);
     SendJobList(nullptr);
+}
+
+// ---- the Creator: the players' own jobs. Each belongs to who published it first; at most 40 a player, one every 3 s.
+void Server::SendCreations(Client *only) {
+    CreationListMsg l;
+    for (auto &row : db_->ListCreations()) l.list.push_back({row.id, row.kind, row.title, row.author, row.rev});
+    wire::Writer w;
+    Put(w, l);
+    for (auto &kv : clients_) if (kv.second.authed && !kv.second.camera && (!only || &kv.second == only)) Send(kv.first, w, kChanEvents, true);
+}
+void Server::HandleCreationPublish(Client &c, const CreationPublishMsg &m) {
+    auto answer = [&](bool ok, const std::string &why) {
+        wire::Writer w; Put(w, CreationResultMsg{(uint8_t)ok, m.id, why});
+        for (auto &kv : clients_) if (&kv.second == &c) Send(kv.first, w, kChanEvents, true);
+    };
+    if (NowMs() - c.creationAt < 3000) return answer(false, "Wait a moment and try again.");
+    c.creationAt = NowMs();
+    if (m.title.empty() || m.data.size() < 32) return answer(false, "The job is empty.");
+    for (unsigned char ch : m.title) if (ch < 32 || ch == '~' || ch == '<' || ch == '|') return answer(false, "The title has characters that can't be used.");
+    auto old = db_->GetCreation(m.id);
+    if (old && old->authorUuid != c.playerUuid) return answer(false, "This job belongs to another player.");
+    if (!old) {
+        int mine = 0, all = 0;
+        for (auto &row : db_->ListCreations()) { ++all; mine += row.authorUuid == c.playerUuid; }
+        if (mine >= 40 || all >= (int)kMaxCreations) return answer(false, "You can't publish more jobs: delete one first.");
+    }
+    Storage::CreationRow row;
+    row.id = m.id; row.kind = m.kind; row.title = m.title; row.author = c.name; row.authorUuid = c.playerUuid; row.data = m.data;
+    if (!db_->PutCreation(row)) return answer(false, "The server could not save it.");
+    LOGI("creator", c.name.c_str(), "published %s \"%s\" (%s, rev %u, %u bytes)", m.kind.c_str(), m.title.c_str(), m.id.c_str(), row.rev, (unsigned)m.data.size());
+    answer(true, "");
+    SendCreations(nullptr);
+}
+void Server::HandleCreationDelete(Client &c, const std::string &id) {
+    auto old = db_->GetCreation(id);
+    bool ok = old && old->authorUuid == c.playerUuid && db_->DeleteCreation(id);
+    if (ok) LOGI("creator", c.name.c_str(), "deleted %s", id.c_str());
+    wire::Writer w; Put(w, CreationResultMsg{(uint8_t)ok, id, ok ? "deleted" : "This job is not yours."});
+    for (auto &kv : clients_) if (&kv.second == &c) Send(kv.first, w, kChanEvents, true);
+    if (ok) SendCreations(nullptr);
+}
+void Server::HandleCreationRequest(Client &c, const std::string &id) {
+    auto row = db_->GetCreation(id);
+    if (!row) return;
+    wire::Writer w; Put(w, CreationDataMsg{row->id, row->rev, row->data});
+    for (auto &kv : clients_) if (&kv.second == &c) Send(kv.first, w, kChanEvents, true);
 }
 
 // v14: one player's mod to another's (the apartment buzzer...): only within the sender's session, at most 30 a second

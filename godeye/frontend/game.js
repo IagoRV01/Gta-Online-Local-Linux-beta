@@ -5,7 +5,7 @@
 let gs = null;          // /api/game for the logged-in user
 let gameEvent = null;   // the running event, for every viewer
 
-const EVENT_NAMES = { storm: "Electrical storm", gridlock: "Gridlock", manhunt: "Manhunt", happyhour: "Happy hour" };
+const EVENT_NAMES = { storm: "Electrical storm", gridlock: "Gridlock", manhunt: "Manhunt", happyhour: "Happy hour", supply: "Supply drop", lockdown: "Lockdown", uprising: "Machine uprising", blizzard: "Blizzard", amnesty: "Amnesty" };
 const fmt = (n) => Number(n).toLocaleString("en-US").replace(/,/g, " ");
 
 async function loadGame() {
@@ -65,7 +65,7 @@ $("grantForm").addEventListener("submit", async (ev) => {
 // the price a control button shows (the backend charges its own, the same)
 function priceOf(act, value) {
   if (!gs || gs.free) return 0;
-  if ((act === "traffic" && value === "normal") || (act === "blackout" && value === "off") || (act === "wanted" && !/^\+/.test(value || ""))) return 0;
+  if ((act === "traffic" && value === "normal") || (act === "blackout" && value === "off") || (act === "mark" && value === "clear") || (act === "time" && value === "run") || (act === "wanted" && !/^\+/.test(value || ""))) return 0;
   const base = gs.prices[act] ?? 0;
   return act === "wanted" ? base * Number(value.slice(1)) : base;
 }
@@ -113,6 +113,12 @@ function hack(p, price) {
       body.innerHTML = `<div class="seq">${p.terms.map((t) => (t === null ? `<b class="q">?</b>` : `<span>${t}</span>`)).join("<i>→</i>")}</div>`
         + `<div class="opts">${p.options.map((o) => `<button data-o="${o}">${o}</button>`).join("")}</div>`;
       for (const b of body.querySelectorAll("[data-o]")) b.onclick = () => end(Number(b.dataset.o));
+    } else if (p.kind === "memory") {
+      $("hackGoal").textContent = "MEMORISE: repeat the signal in the same order";
+      memory(p, body, end, () => over);
+    } else if (p.kind === "scan") {
+      $("hackGoal").textContent = "SCAN: find the code in the dump";
+      scan(p, body, end);
     } else {
       $("hackGoal").textContent = "ROUTE: link IN to OUT around the firewalls";
       route(p, body, end);
@@ -120,6 +126,39 @@ function hack(p, price) {
     $("hackAbort").onclick = () => end(null);
     dlg.oncancel = (e) => { e.preventDefault(); end(null); };
     dlg.showModal();
+  });
+}
+
+// cells that light up one after another: press them in the same order
+function memory(p, body, end, closed) {
+  body.innerHTML = `<div class="opts memo">${Array.from({ length: p.w * p.h }, (_, i) => `<button data-c="${i}" disabled aria-label="Cell ${i + 1}"></button>`).join("")}</div><p class="hint" id="memoHint">Watch…</p>`;
+  const cells = [...body.querySelectorAll("[data-c]")], said = [];
+  const flash = (b, ms, cls = "lit") => { b.classList.add(cls); setTimeout(() => b.classList.remove(cls), ms); };
+  p.cells.forEach((c, i) => setTimeout(() => { if (!closed()) flash(cells[c], 420); }, 500 + i * 620));
+  setTimeout(() => {
+    if (closed()) return;
+    $("memoHint").textContent = `Your turn: ${p.cells.length} cells.`;
+    for (const b of cells) {
+      b.disabled = false;
+      b.onclick = () => {
+        said.push(Number(b.dataset.c)); flash(b, 200);
+        $("memoHint").textContent = `${said.length} / ${p.cells.length}`;
+        if (said.length === p.cells.length) { for (const x of cells) x.disabled = true; setTimeout(() => end(said), 200); }
+      };
+    }
+  }, 500 + p.cells.length * 620);
+}
+// a board of hex pairs: click where the code starts
+function scan(p, body, end) {
+  const n = p.code.length;
+  body.innerHTML = `<div class="seq">${p.code.map((x) => `<span>${esc(x)}</span>`).join(" ")}</div><div class="opts dump" id="dump">${p.cells.map((x, i) => `<button data-c="${i}">${esc(x)}</button>`).join("")}</div><p class="hint">Click its first pair. The code reads left to right, in one row.</p>`;
+  $("dump").style.gridTemplateColumns = `repeat(${p.w}, 1fr)`;
+  const cells = [...body.querySelectorAll("[data-c]")];
+  cells.forEach((b, i) => {
+    const mine = () => (i % p.w + n <= p.w ? cells.slice(i, i + n) : []);
+    b.onpointerenter = () => mine().forEach((x) => x.classList.add("lit"));
+    b.onpointerleave = () => mine().forEach((x) => x.classList.remove("lit"));
+    b.onclick = () => { if (mine().length) end(i); };
   });
 }
 

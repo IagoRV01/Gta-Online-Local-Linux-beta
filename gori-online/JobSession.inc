@@ -43,6 +43,7 @@ static void JobEnter() {   // the job starts: freemode goes
 // Online's transition, part one: up into the sky from where you are; the caller then sets the job up (or takes you back)
 static void JobSkyUp() {
     JobEnter();
+    if (g_jobTest) { N(N_DO_SCREEN_FADE_OUT, 300); Wait(350); return; }   // a test from the Creator: straight in, no flight
     if (g_jobSky || NB(N<int>(N_IS_PLAYER_SWITCH_IN_PROGRESS))) return;
     N(N_SWITCH_TO_MULTI_FIRSTPART, Me(), 0, 1);
     g_jobSky = true;

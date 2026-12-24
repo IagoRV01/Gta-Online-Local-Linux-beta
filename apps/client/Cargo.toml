@@ -1,0 +1,25 @@
+[package]
+name = "lo-launcher"
+version = "1.0.0"
+edition = "2021"
+description = "Local Online: the players' launcher (saved servers, their characters, the mod, one button to play)"
+
+[[bin]]
+name = "LocalOnline"
+path = "src/main.rs"
+
+[dependencies]
+glo-ui = { path = "../ui" }
+gta-link = { path = "../../link" }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+flate2 = "1"
+sysinfo = { version = "0.32", default-features = false, features = ["system"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Registry"] }
+
+[build-dependencies]
+flate2 = "1"
+winresource = "0.1"

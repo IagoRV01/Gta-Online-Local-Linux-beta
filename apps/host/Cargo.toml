@@ -1,0 +1,24 @@
+[package]
+name = "lo-host"
+version = "1.0.0"
+edition = "2021"
+description = "Local Online Host: turns this PC into the server, runs it whole, with GodEye inside"
+
+[[bin]]
+name = "LocalOnlineHost"
+path = "src/main.rs"
+
+[dependencies]
+glo-ui = { path = "../ui" }
+godeye = { path = "../../godeye/server" }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "process", "macros"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+flate2 = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading"] }
+
+[build-dependencies]
+flate2 = "1"
+winresource = "0.1"

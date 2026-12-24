@@ -4,8 +4,9 @@
 #   ./build.sh test       host unit tests only
 #   ./build.sh client     tests + LocalOnline.asi        (GTA client, runs under Proton on the BC-250)
 #   ./build.sh server     tests + LocalOnlineServer.exe   (Windows game server)
-#   ./build.sh gori       GoriOnline.asi                  (GTA Online content mod; sources in $GORI_DIR)
-#   ./build.sh godeye     GodEye.exe                      (GodEye's desktop launcher)
+#   ./build.sh gori       GoriOnline.asi                  (GTA Online content mod; sources in $GORI_DIR; GORI_OPT=-O0 = quick test build)
+#   ./build.sh link       LocalOnlineLink.dll             (friends over the internet: the client's side, needs cargo)
+#   ./build.sh godeye     GodEye.exe                      (GodEye: web server and desktop launcher, needs cargo)
 # Outputs go to build/. Toolchain: $W64DEVKIT, ../gta-mods/tools/w64devkit, or a MinGW g++ on PATH.
 set -e
 cd "$(dirname "$0")"
@@ -13,17 +14,20 @@ TC="${W64DEVKIT:-$(cd ../gta-mods/tools/w64devkit/bin 2>/dev/null && pwd)}"
 [ -n "$TC" ] || TC="$(dirname "$(command -v g++ 2>/dev/null)")"
 [ -x "$TC/g++" ] || [ -x "$TC/g++.exe" ] || { echo "MinGW g++ not found (install w64devkit and set W64DEVKIT=/path/to/w64devkit/bin)"; exit 1; }
 GORI_DIR="${GORI_DIR:-$( [ -d gori-online ] && echo gori-online || echo ../gta-mods/GoriOnlineNative )}"
-if [ "${1:-}" = godeye ]; then   # GodEye.exe, the desktop launcher (godeye/launcher)
-  export PATH="$TC:$PATH"
-  mkdir -p build/obj
-  # with the Zorua icons from tools/zorua/fetch_zorua.py (never committed), else the plain eye
-  if [ -f godeye/launcher/zorua.ico ]; then
-    sed 's/godeye.ico/zorua.ico/' godeye/launcher/godeye.rc > build/obj/godeye.rc
-    [ -f godeye/launcher/zorua-error.ico ] && echo '2 ICON "zorua-error.ico"' >> build/obj/godeye.rc
-  else cp godeye/launcher/godeye.rc build/obj/godeye.rc; fi
-  "$TC/windres" -I godeye/launcher build/obj/godeye.rc -O coff -o build/obj/godeye_rc.o
-  "$TC/g++" -std=c++20 -O2 -Wall -mwindows -static -s -o build/GodEye.exe godeye/launcher/godeye_launcher.cpp build/obj/godeye_rc.o -ldxgi -lws2_32 -lshell32
+if [ "${1:-}" = godeye ]; then   # GodEye.exe: the web server and the desktop launcher in one (godeye/server, Rust)
+  command -v cargo >/dev/null || { echo "cargo not found (install Rust from rustup.rs)"; exit 1; }
+  export CC="$TC/gcc" AR="$TC/ar"   # iroh's cryptography has some C
+  (cd godeye/server && cargo test -q --release && cargo build --release)   # (a debug iroh is too big for a MinGW DLL)
+  mkdir -p build && cp godeye/server/target/release/GodEye.exe build/GodEye.exe
   ls -l build/GodEye.exe | awk '{print "[godeye] GodEye.exe ok, " $5 " bytes"}'
+  exit 0
+fi
+if [ "${1:-}" = link ]; then
+  command -v cargo >/dev/null || { echo "cargo not found (install Rust from rustup.rs)"; exit 1; }
+  export CC="$TC/gcc" AR="$TC/ar"
+  (cd link && cargo test -q --release --lib && cargo build --release)
+  mkdir -p build && "$TC/strip" -o build/LocalOnlineLink.dll link/target/release/gta_link.dll
+  ls -l build/LocalOnlineLink.dll | awk '{print "[link] LocalOnlineLink.dll ok, " $5 " bytes"}'
   exit 0
 fi
 if [ "${1:-}" = gori ]; then
@@ -31,7 +35,7 @@ if [ "${1:-}" = gori ]; then
   mkdir -p build
   (cd "$GORI_DIR" && { [ ! -f natives.json ] || python tools/gen_natives.py; })
   echo "[gori] GoriOnline.asi"
-  "$TC/g++" -std=c++20 -O2 -shared -static -s -o build/GoriOnline.asi "$GORI_DIR/GoriOnline.cpp"
+  "$TC/g++" -std=c++20 ${GORI_OPT:--O2} -w -shared -static -s -o build/GoriOnline.asi "$GORI_DIR/GoriOnline.cpp"
   ls -l build/GoriOnline.asi | awk '{print "[gori] ok, " $5 " bytes"}'
   exit 0
 fi
@@ -60,9 +64,13 @@ if [ "$WHAT" = all ] || [ "$WHAT" = client ]; then
     [ build/obj/enet_$f.o -nt third_party/enet/$f.c ] || "$CC" -O2 -c -Ithird_party/enet/include -o build/obj/enet_$f.o third_party/enet/$f.c
   done
   SRC="$(find client/gta-plugin/src -name '*.cpp' | sort) $COMMON"
-  FLAGS="-std=c++20 -O2 -Wall -Wextra -Wno-unused-parameter -Wno-cast-function-type $INC -Iclient/gta-plugin/src -Ithird_party/enet/include -shared -static -static-libgcc -static-libstdc++"
-  echo "[client] LocalOnline.asi"
-  "$CXX" $FLAGS -g -o build/LocalOnline.dbg.asi $SRC build/obj/enet_*.o -lws2_32 -lwinmm -lshell32
+  FLAGS="-std=c++20 -O2 -g -Wall -Wextra -Wno-unused-parameter -Wno-cast-function-type $INC -Iclient/gta-plugin/src -Ithird_party/enet/include"
+  J=$(( $(nproc 2>/dev/null || echo 4) - 2 )); [ "$J" -gt 0 ] || J=1   # one file per thread, two left free
+  echo "[client] LocalOnline.asi ($J at a time)"
+  rm -rf build/rel && mkdir -p build/rel
+  export CXX FLAGS
+  printf '%s\n' $SRC | xargs -P "$J" -I{} sh -c '"$CXX" $FLAGS -c -o "build/rel/$(echo "{}" | tr / _).o" "{}"'
+  "$CXX" -shared -static -static-libgcc -static-libstdc++ -o build/LocalOnline.dbg.asi build/rel/*.o build/obj/enet_*.o -lws2_32 -lwinmm -lshell32
   "$TC/strip" -o build/LocalOnline.asi build/LocalOnline.dbg.asi
   ls -l build/LocalOnline.asi | awk '{print "[client] ok, " $5 " bytes"}'
 fi

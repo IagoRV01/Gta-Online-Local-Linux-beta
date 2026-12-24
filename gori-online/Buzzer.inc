@@ -71,6 +71,10 @@ static void BuzzMessages() {
             AwMessage(from, kind, text);
         } else if (!kind.compare(0, 2, "ji")) {   // job lobbies: invites, ready, kicks (Corona.inc)
             CoronaMessage(from, kind, text);
+        } else if (!kind.compare(0, 2, "ri")) {   // Impromptu Race (Impromptu.inc)
+            IpMessage(from, kind, text);
+        } else if (!kind.compare(0, 2, "or")) {   // organisations (Org.inc)
+            OrgMessage(from, kind, text);
         } else if (!kind.compare(0, 2, "nj")) {   // the next job vote's (NextJob.inc)
             NjMessage(from, kind, text);
         } else if ((kind == "buzzok" || kind == "buzzno") && from == g_buzz.waitingFor) {

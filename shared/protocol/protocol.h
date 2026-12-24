@@ -13,6 +13,7 @@
 // The server is the authority: clients send *requests* and *their own* state; everything that
 // matters (profile, money, ownership, world) is decided and stored by the server.
 #pragma once
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <string>
@@ -22,7 +23,7 @@
 namespace proto {
 
 constexpr uint8_t kMagic = 0x4C;
-constexpr uint8_t kProtocolVersion = 17;  // v2 vehicle; v3 aim+combat; v4 wanted+world; v5 economy; v6 vehicles; v7 bank; v8 ledger; v9 co-op jobs; v10 races; v11 player info + sessions; v12 GodEye actions; v13 camera clients; v14 player messages; v15 shared population (NPCs + traffic); v16 per-entity population owners; v17 shared trains
+constexpr uint8_t kProtocolVersion = 18;  // v2 vehicle; v3 aim+combat; v4 wanted+world; v5 economy; v6 vehicles; v7 bank; v8 ledger; v9 co-op jobs; v10 races; v11 player info + sessions; v12 GodEye actions; v13 camera clients; v14 player messages; v15 shared population (NPCs + traffic); v16 per-entity population owners; v17 shared trains; v18 NPCs like Online (exact scenarios, melee, aiming, fires, speech, doors, tyres, windows, mods, trailers)
 constexpr uint8_t kChanControl = 0, kChanState = 1, kChanEvents = 2, kNumChannels = 3;
 constexpr size_t kMaxPacket = 64 * 1024;       // anything bigger is dropped before parsing
 constexpr size_t kMaxProfileJson = 48 * 1024;
@@ -85,13 +86,22 @@ enum class MsgType : uint16_t {
     RaceStandings = 76,  // S  {u32 jobId, u8 count, count x {u16 netId, u16 checkpoints, u32 finishMs}} in race order, to host + members
     // player messages (channel 2) — v14: a small typed message from one player's mod to another's (the apartment buzzer...)
     PlayerMessage = 80,       // C  {u16 to, str kind, str text}        to 0 = everyone in our session
+    // the Creator (channel 2; 2026-12-22, inside v18: unknown to an older side, which files it away): jobs made by the players. The
+    // server keeps them and hands them to everyone; the data is the client mod's own XML, never read by the server.
+    CreationPublish = 90,     // C  {str id, str kind, str title, str data}   a new one or a new version of your own
+    CreationDelete = 91,      // C  {str id}                                  your own
+    CreationResult = 92,      // S  {u8 ok, str id, str reason}
+    CreationListRequest = 93, // C  {}
+    CreationList = 94,        // S  {u16 count, count x CreationInfo}         also to everyone when something changes
+    CreationRequest = 95,     // C  {str id}
+    CreationData = 96,        // S  {str id, u32 rev, str data}
     PlayerMessageRelay = 81,  // S  {u16 from, str kind, str text}      only between players of the same session
     // state (channel 1)
     PlayerState = 20,    // C  PlayerStateMsg
     Snapshot = 21,       // S  {u32 tick, u32 serverTimeMs, u8 count, count x RemoteState}
 };
 
-enum class RejectCode : uint8_t { BadVersion = 1, ServerFull = 2, BadAuth = 3, AlreadyConnected = 4, Malformed = 5, Banned = 6 };
+enum class RejectCode : uint8_t { BadVersion = 1, ServerFull = 2, BadAuth = 3, AlreadyConnected = 4, Malformed = 5, Banned = 6, Kicked = 7 };
 
 // Movement flags in PlayerState / RemoteState.
 enum StateFlags : uint16_t {
@@ -102,7 +112,10 @@ enum StateFlags : uint16_t {
     kFlagRagdoll = 1 << 4,
     kFlagJumping = 1 << 5,
     kFlagCrouch = 1 << 6,
+    kFlagActMask = 15 << 7,   // v18: what it is doing (PopAct: a blow, a ladder, cover, reloading, climbing, parachute...), see ActOf
+    kFlagActLeft = 1 << 11,   // v18: in cover facing left / going down the ladder
 };
+inline uint8_t ActOf(uint16_t flags) { return (uint8_t)((flags & kFlagActMask) >> 7); }
 // Locomotion as GTA reports it (IS_PED_WALKING / RUNNING / SPRINTING / STILL) -> remote anim choice.
 enum class Move : uint8_t { Still = 0, Walk = 1, Run = 2, Sprint = 3, Air = 4 };
 
@@ -383,6 +396,17 @@ enum GodEyeKind : uint8_t {
     kGeDrone = 6,        // GodEye's hacks (2026-11-16): a drone with a taser flies to the player
     kGeRcBomb = 7,       // an RC Bandito packed with C4 drives at the player
     kGeTaxis = 8,        // hacked self-driving taxis ram the player
+    // GodEye 2 (2026-12-23), godeye_more.cpp. An older client drops the kinds it does not know.
+    kGeHeli = 9,         // a police helicopter stays over the player for durationMs
+    kGeSpikes = 10,      // spike strips on the road ahead
+    kGeEmp = 11,         // the player's car is switched off for durationMs
+    kGeBrakes = 12,      // no brakes for durationMs
+    kGeJam = 13,         // no radar for durationMs
+    kGeSwarm = 14,       // the traffic round the player turns on them for durationMs
+    kGeDrop = 15,        // text = "x y": a supply crate comes down there
+    kGeMark = 16,        // text = "x y name": a mark on the player's map for durationMs; "" takes the marks away
+    kGeMove = 17,        // text = "x y z" ("x y" = on the ground there): the host moves the player
+    kGeHeal = 18,        // full health and armour, the car repaired
 };
 enum TrafficMode : uint8_t { kTrafficNormal = 0, kTrafficAllRed = 1, kTrafficAllGreen = 2, kTrafficRandom = 3 };
 constexpr size_t kMaxGodEyeText = 120;
@@ -392,7 +416,7 @@ inline void Put(wire::Writer &w, const GodEyeActionMsg &m) {
 }
 inline bool Get(wire::Reader &r, GodEyeActionMsg &m) {
     m.kind = r.U8(); m.value = r.U8(); m.durationMs = r.U32(); m.text = r.Str(kMaxGodEyeText);
-    if (!r.Done() || m.kind < kGeWanted || m.kind > kGeTaxis) return false;
+    if (!r.Done() || m.kind < kGeWanted || m.kind > kGeHeal) return false;
     if (m.kind == kGeWanted) return m.value <= 5;
     if (m.kind == kGeTraffic) return m.value <= kTrafficRandom;
     return true;
@@ -518,11 +542,17 @@ enum PopFlags : uint16_t {
     kPopEntering = 1 << 10,   // v16 ped: getting into a vehicle, vehId + seat follow
     kPopPolice = 1 << 11,     // v16 police (never handed over)
     kPopMigrated = 1 << 12,   // v16 just handed over to this owner: fromOwner + fromId follow (the others re-key their puppet)
+    kPopAiming = 1 << 13,     // v18 ped: gun up without firing, aim follows (also from a car: drive-by)
+    kPopBurning = 1 << 14,    // v18 on fire
+    kPopExtra = 1 << 15,      // v18 ped: say follows / vehicle: its state follows (doors, tyres, windows, roof, trailer); absent: all as new
 };
 // v16 what a ped is doing, for the puppets' animations (PopEntity::act)
 enum PopAct : uint8_t { kActNone = 0, kActCover = 1, kActCrouch = 2, kActReload = 3, kActClimb = 4, kActJump = 5, kActHandsUp = 6, kActCower = 7,
-                        kActLadder = 8, kActMax = 8 };
-enum PopActArg : uint8_t { kActCoverLeft = 1, kActCoverAiming = 2 };
+                        kActLadder = 8,
+                        kActMelee = 9, kActFight = 10, kActPhone = 11, kActFlee = 12, kActParachute = 13, kActMax = 13 };   // v18: a blow, the fists up, on the phone, fleeing
+enum PopActArg : uint8_t { kActCoverLeft = 1, kActCoverAiming = 2, kActLadderDown = 1 };
+enum PopSay : uint8_t { kSayNone = 0, kSayChat = 1, kSayScared = 2, kSayFight = 3, kSayCop = 4, kSayMax = 4 };   // v18 what kind of thing a ped is saying
+enum PopVehState : uint8_t { kVsRoofDown = 1, kVsAlarm = 2 };   // PopEntity::vstate
 constexpr size_t kMaxPopPerPacket = 40;   // keeps a PopState under ~1.4 KB: one UDP datagram, never an ENet reliable fragment
 constexpr size_t kPopComps = 12, kPopProps = 2;
 struct PopEntity {
@@ -552,7 +582,16 @@ struct PopEntity {
     uint8_t config = 0;        // train: trains.xml config index (CREATE_MISSION_TRAIN variation)
     uint8_t color1 = 0, color2 = 0, pearl = 0, wheel = 0, livery = 255;   // kPopHasDesc
     std::string plate;                                                      // kPopHasDesc
+    // v18
+    uint8_t scen = 0;          // kPopScenario: scenarios::kNames index (0 unknown)
+    uint8_t say = 0;           // kPopExtra, ped: PopSay
+    uint8_t money = 0;         // kPopHasDesc, ped: what it carries (the killer's game drops it)
+    uint8_t doorsOpen = 0, doorsOff = 0, tyres = 0, windows = 0, vstate = 0;   // kPopExtra, vehicle: bit masks (tyres 0-5, 45, 47)
+    uint16_t trailer = 0;      // kPopExtra, vehicle: the id of the trailer it pulls
+    uint8_t tint = 0, dirt = 0, wheelType = 0; uint16_t extras = 0;        // kPopHasDesc, vehicle (extras 1-14 on: bit n)
+    std::vector<std::array<uint8_t, 2>> mods;                               // kPopHasDesc, vehicle: mod type, index
 };
+constexpr size_t kMaxPopMods = 24;
 struct PopStateMsg { uint32_t seq = 0; std::vector<PopEntity> e; };
 struct PopRelayMsg { uint16_t authority = 0; uint32_t serverMs = 0, seq = 0; std::vector<PopEntity> e; };   // authority = the owner
 
@@ -566,16 +605,24 @@ inline void PutPopEntity(wire::Writer &w, const PopEntity &e) {
         w.U16(PackHeading(e.heading)); w.U8(e.move); w.U8(e.health);
         if (e.flags & (kPopInVehicle | kPopEntering)) { w.U16(e.vehId); w.U8((uint8_t)e.seat); }
         if (e.flags & (kPopArmed | kPopShooting)) w.U32(e.weapon);
-        if (e.flags & kPopShooting) PutVec(w, e.aim);
+        if (e.flags & (kPopShooting | kPopAiming)) PutVec(w, e.aim);
         if (e.flags & kPopAction) { w.U8(e.act); w.U8(e.actArg); }
-        if (e.flags & kPopHasDesc) { for (auto &c : e.comp) { w.U8(c[0]); w.U8(c[1]); } for (auto &p : e.prop) { w.U8(p[0]); w.U8(p[1]); } }
+        if (e.flags & kPopScenario) w.U8(e.scen);
+        if (e.flags & kPopExtra) w.U8(e.say);
+        if (e.flags & kPopHasDesc) { for (auto &c : e.comp) { w.U8(c[0]); w.U8(c[1]); } for (auto &p : e.prop) { w.U8(p[0]); w.U8(p[1]); } w.U8(e.money); }
     } else if (e.kind == kPopTrain) {
         w.I16(PopQ(e.rot.x, 32767.f)); w.I16(PopQ(e.rot.y, 32767.f)); w.I16(PopQ(e.rot.z, 32767.f)); w.I16(PopQ(e.rot.w, 32767.f));
         w.I16(PopQ(e.speed, 100.f)); w.U8(e.config);
     } else {
         w.I16(PopQ(e.rot.x, 32767.f)); w.I16(PopQ(e.rot.y, 32767.f)); w.I16(PopQ(e.rot.z, 32767.f)); w.I16(PopQ(e.rot.w, 32767.f));
         w.I16(PopQ(e.angZ, 1000.f)); w.U8(e.vflags); w.U8(e.body); w.U8(e.engine);
-        if (e.flags & kPopHasDesc) { w.U8(e.color1); w.U8(e.color2); w.U8(e.pearl); w.U8(e.wheel); w.U8(e.livery); w.Str(e.plate, 8); }
+        if (e.flags & kPopExtra) { w.U8(e.doorsOpen); w.U8(e.doorsOff); w.U8(e.tyres); w.U8(e.windows); w.U8(e.vstate); w.U16(e.trailer); }
+        if (e.flags & kPopHasDesc) {
+            w.U8(e.color1); w.U8(e.color2); w.U8(e.pearl); w.U8(e.wheel); w.U8(e.livery); w.Str(e.plate, 8);
+            w.U8(e.tint); w.U8(e.dirt); w.U8(e.wheelType); w.U16(e.extras);
+            size_t n = e.mods.size() < kMaxPopMods ? e.mods.size() : kMaxPopMods;
+            w.U8((uint8_t)n); for (size_t i = 0; i < n; ++i) { w.U8(e.mods[i][0]); w.U8(e.mods[i][1]); }
+        }
     }
 }
 inline bool GetPopEntity(wire::Reader &r, PopEntity &e) {
@@ -587,9 +634,11 @@ inline bool GetPopEntity(wire::Reader &r, PopEntity &e) {
         e.heading = UnpackHeading(r.U16()); e.move = r.U8(); e.health = r.U8();
         if (e.flags & (kPopInVehicle | kPopEntering)) { e.vehId = r.U16(); e.seat = (int8_t)r.U8(); }
         if (e.flags & (kPopArmed | kPopShooting)) e.weapon = r.U32();
-        if (e.flags & kPopShooting) e.aim = GetVec(r);
+        if (e.flags & (kPopShooting | kPopAiming)) e.aim = GetVec(r);
         if (e.flags & kPopAction) { e.act = r.U8(); e.actArg = r.U8(); }
-        if (e.flags & kPopHasDesc) { for (auto &c : e.comp) { c[0] = r.U8(); c[1] = r.U8(); } for (auto &p : e.prop) { p[0] = r.U8(); p[1] = r.U8(); } }
+        if (e.flags & kPopScenario) e.scen = r.U8();
+        if (e.flags & kPopExtra) { e.say = r.U8(); if (e.say > kSayMax) return false; }
+        if (e.flags & kPopHasDesc) { for (auto &c : e.comp) { c[0] = r.U8(); c[1] = r.U8(); } for (auto &p : e.prop) { p[0] = r.U8(); p[1] = r.U8(); } e.money = r.U8(); }
     } else if (e.kind == kPopTrain) {
         e.rot.x = r.I16() / 32767.f; e.rot.y = r.I16() / 32767.f; e.rot.z = r.I16() / 32767.f; e.rot.w = r.I16() / 32767.f;
         e.speed = r.I16() / 100.f; e.config = r.U8();
@@ -597,7 +646,14 @@ inline bool GetPopEntity(wire::Reader &r, PopEntity &e) {
     } else if (e.kind == kPopVehicle) {
         e.rot.x = r.I16() / 32767.f; e.rot.y = r.I16() / 32767.f; e.rot.z = r.I16() / 32767.f; e.rot.w = r.I16() / 32767.f;
         e.angZ = r.I16() / 1000.f; e.vflags = r.U8(); e.body = r.U8(); e.engine = r.U8();
-        if (e.flags & kPopHasDesc) { e.color1 = r.U8(); e.color2 = r.U8(); e.pearl = r.U8(); e.wheel = r.U8(); e.livery = r.U8(); e.plate = r.Str(8); }
+        if (e.flags & kPopExtra) { e.doorsOpen = r.U8(); e.doorsOff = r.U8(); e.tyres = r.U8(); e.windows = r.U8(); e.vstate = r.U8(); e.trailer = r.U16(); }
+        if (e.flags & kPopHasDesc) {
+            e.color1 = r.U8(); e.color2 = r.U8(); e.pearl = r.U8(); e.wheel = r.U8(); e.livery = r.U8(); e.plate = r.Str(8);
+            e.tint = r.U8(); e.dirt = r.U8(); e.wheelType = r.U8(); e.extras = r.U16();
+            size_t n = r.U8();
+            if (!r.ok() || n > kMaxPopMods) return false;
+            e.mods.resize(n); for (auto &m : e.mods) { m[0] = r.U8(); m[1] = r.U8(); }
+        }
     } else return false;
     return r.ok() && e.id != 0 && e.model != 0 && std::fabs(e.pos.x) < 20000.f && std::fabs(e.pos.y) < 20000.f && std::fabs(e.pos.z) < 5000.f &&
            e.move <= (uint8_t)Move::Air && e.seat >= -1 && e.seat <= 15 && e.act <= kActMax && (!(e.flags & kPopMigrated) || (e.fromOwner && e.fromId));
@@ -620,13 +676,16 @@ inline void Put(wire::Writer &w, const PopRelayMsg &m) { PutHeader(w, MsgType::P
 inline bool Get(wire::Reader &r, PopRelayMsg &m) { m.authority = r.U16(); m.serverMs = r.U32(); m.seq = r.U32(); return GetPopList(r, m.e); }
 // Player messages between the games of one group (kind "lo.", never a mod's), items separated by ';':
 //   "lo.pe" to an entity's owner: what we did to its puppet, "d|id|amount|weapon" (ped damage), "k|id|weapon" (we killed it),
-//           "v|id|body|engine|explosion" (vehicle damage), "c|id" (we take that car: the owner gives it to us)
+//           "v|id|body|engine|explosion" (vehicle damage), "c|id" (we take that car: the owner gives it to us),
+//           v18 "g|id" (we aim a gun at it), "r|id|vx|vy|vz" (we knocked it over), "x|id|tyres|windows" (we burst / broke those)
 //   "lo.nd" an owner -> a player: its NPCs hurt that player's puppet, "amount|weapon"
 //   "lo.pm" hand-over (v16): "o|id" the owner offers an entity (a vehicle with the people in it), "a|id|newId|old:new,..." the
 //           peer took it (its new ids, the vehicle's people after the '|'), "n|id" the peer could not
 constexpr const char *kMsgPopEvent = "lo.pe";
 constexpr const char *kMsgNpcDamage = "lo.nd";
+//   "lo.nc" an owner -> a player (v18): one of its NPCs saw that player's crime against another, "level": the stars it is worth
 constexpr const char *kMsgPopMigrate = "lo.pm";
+constexpr const char *kMsgNpcCrime = "lo.nc";
 
 // ---- economy (Phase 8) -------------------------------------------------------------------------------
 constexpr size_t kMaxMoneyReason = 40;
@@ -719,6 +778,41 @@ struct JobJoinMsg { uint32_t jobId = 0; };
 constexpr size_t kMaxMsgKind = 16, kMaxMsgText = 200;
 struct PlayerMessageMsg { uint16_t to = 0; std::string kind, text; };
 struct PlayerMessageRelayMsg { uint16_t from = 0; std::string kind, text; };
+constexpr size_t kMaxCreationId = 48, kMaxCreationKind = 16, kMaxCreationTitle = 32, kMaxCreationData = 56 * 1024, kMaxCreations = 400;
+struct CreationInfo { std::string id, kind, title, author; uint32_t rev = 0; };
+struct CreationPublishMsg { std::string id, kind, title, data; };
+struct CreationIdMsg { std::string id; };                                  // CreationDelete, CreationRequest
+struct CreationResultMsg { uint8_t ok = 0; std::string id, reason; };
+struct CreationListMsg { std::vector<CreationInfo> list; };
+struct CreationDataMsg { std::string id; uint32_t rev = 0; std::string data; };
+// an id becomes a file name on every player's disk: letters, digits, - and _ only
+inline bool CreationIdOk(const std::string &s) {
+    if (s.empty() || s.size() > kMaxCreationId) return false;
+    for (char c : s) if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_')) return false;
+    return true;
+}
+inline bool CreationKindOk(const std::string &k) { return k == "race" || k == "deathmatch" || k == "survival"; }
+inline void Put(wire::Writer &w, const CreationPublishMsg &m) { PutHeader(w, MsgType::CreationPublish); w.Str(m.id, kMaxCreationId); w.Str(m.kind, kMaxCreationKind); w.Str(m.title, kMaxCreationTitle); w.Str(m.data, kMaxCreationData); }
+inline bool Get(wire::Reader &r, CreationPublishMsg &m) { m.id = r.Str(kMaxCreationId); m.kind = r.Str(kMaxCreationKind); m.title = r.Str(kMaxCreationTitle); m.data = r.Str(kMaxCreationData); return r.Done() && CreationIdOk(m.id) && CreationKindOk(m.kind); }
+inline void PutId(wire::Writer &w, MsgType t, const std::string &id) { PutHeader(w, t); w.Str(id, kMaxCreationId); }
+inline bool Get(wire::Reader &r, CreationIdMsg &m) { m.id = r.Str(kMaxCreationId); return r.Done() && CreationIdOk(m.id); }
+inline void Put(wire::Writer &w, const CreationResultMsg &m) { PutHeader(w, MsgType::CreationResult); w.U8(m.ok); w.Str(m.id, kMaxCreationId); w.Str(m.reason, kMaxReason); }
+inline bool Get(wire::Reader &r, CreationResultMsg &m) { m.ok = r.U8(); m.id = r.Str(kMaxCreationId); m.reason = r.Str(kMaxReason); return r.Done(); }
+inline void Put(wire::Writer &w, const CreationListMsg &m) {
+    PutHeader(w, MsgType::CreationList);
+    size_t n = m.list.size() < kMaxCreations ? m.list.size() : kMaxCreations;
+    w.U16((uint16_t)n);
+    for (size_t i = 0; i < n; ++i) { const CreationInfo &c = m.list[i]; w.Str(c.id, kMaxCreationId); w.Str(c.kind, kMaxCreationKind); w.Str(c.title, kMaxCreationTitle); w.Str(c.author, kMaxName); w.U32(c.rev); }
+}
+inline bool Get(wire::Reader &r, CreationListMsg &m) {
+    uint16_t n = r.U16();
+    if (n > kMaxCreations) return false;
+    m.list.resize(n);
+    for (auto &c : m.list) { c.id = r.Str(kMaxCreationId); c.kind = r.Str(kMaxCreationKind); c.title = r.Str(kMaxCreationTitle); c.author = r.Str(kMaxName); c.rev = r.U32(); if (!r.ok() || !CreationIdOk(c.id)) return false; }
+    return r.Done();
+}
+inline void Put(wire::Writer &w, const CreationDataMsg &m) { PutHeader(w, MsgType::CreationData); w.Str(m.id, kMaxCreationId); w.U32(m.rev); w.Str(m.data, kMaxCreationData); }
+inline bool Get(wire::Reader &r, CreationDataMsg &m) { m.id = r.Str(kMaxCreationId); m.rev = r.U32(); m.data = r.Str(kMaxCreationData); return r.Done() && CreationIdOk(m.id); }
 struct JobUpdateMsg { uint8_t status = kJobRunning; uint16_t step = 0; Vec3 objective; std::string text; };
 struct JobStateMsg { uint32_t jobId = 0; uint16_t host = 0; uint8_t status = kJobLobby; uint16_t step = 0; Vec3 objective; std::string text; uint32_t payout = 0; std::vector<uint16_t> members;
                      uint8_t kind = kJobMission; uint32_t startAt = 0; };

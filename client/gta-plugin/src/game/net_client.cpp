@@ -1,6 +1,7 @@
 #include "game/net_client.h"
 #include <enet/enet.h>
 #include <deque>
+#include <utility>
 #include "common/log.h"
 #include "engine/gta.h"
 
@@ -17,6 +18,8 @@ static uint16_t g_selfNetId = 0;
 static uint32_t g_logins = 0;   // successful logins: a new one means a new server session
 static std::function<void(const ProfileSavedMsg &)> g_onSaved;
 static std::function<void(MsgType, wire::Reader &)> g_onGame;
+static bool g_playing = false;   // logged in: a Reject now is a kick
+static std::string g_expelled;
 static std::deque<std::vector<uint8_t>> g_inbox;   // packets kept for a blocking waiter
 
 static void Send(const wire::Writer &w, uint8_t ch, bool reliable) {
@@ -46,9 +49,14 @@ static void Pump() {
                 continue;
             }
             if (h.type == MsgType::Snapshot || h.type == MsgType::PlayerJoined || h.type == MsgType::PlayerLeft || h.type == MsgType::PlayerAppearance ||
-                h.type == MsgType::ShotRelay || h.type == MsgType::DamageApply || h.type == MsgType::KillFeed || h.type == MsgType::WorldState || h.type == MsgType::GodEyeAction || h.type == MsgType::CameraSet || h.type == MsgType::GodEyeSteer || h.type == MsgType::GadgetRelay || h.type == MsgType::MoneyResult || h.type == MsgType::Ledger || h.type == MsgType::VehicleList || h.type == MsgType::VehicleResult || h.type == MsgType::JobList || h.type == MsgType::JobState || h.type == MsgType::RaceStandings || h.type == MsgType::PlayerMessageRelay ||
+                h.type == MsgType::ShotRelay || h.type == MsgType::DamageApply || h.type == MsgType::KillFeed || h.type == MsgType::WorldState || h.type == MsgType::GodEyeAction || h.type == MsgType::CameraSet || h.type == MsgType::GodEyeSteer || h.type == MsgType::GadgetRelay || h.type == MsgType::MoneyResult || h.type == MsgType::Ledger || h.type == MsgType::VehicleList || h.type == MsgType::VehicleResult || h.type == MsgType::JobList || h.type == MsgType::JobState || h.type == MsgType::RaceStandings || h.type == MsgType::PlayerMessageRelay || h.type == MsgType::CreationList || h.type == MsgType::CreationData || h.type == MsgType::CreationResult ||
                 h.type == MsgType::PopRole || h.type == MsgType::PopRelay) {   // v15 shared population
                 if (g_onGame) g_onGame(h.type, r);
+                continue;
+            }
+            if (h.type == MsgType::Reject && g_playing) {   // nobody asked: the host (or the server) sends us out
+                RejectMsg m;
+                if (Get(r, m)) { g_expelled = m.reason.empty() ? "The server closed the session." : m.reason; LOGW("net", "-", "sent out (%d): %s", (int)m.code, g_expelled.c_str()); }
                 continue;
             }
             g_inbox.push_back(std::move(pkt));
@@ -84,6 +92,8 @@ static bool WaitFor(MsgType type, std::vector<uint8_t> &out, int timeoutMs, Reje
     return false;
 }
 
+static int g_mtu = 0;
+void SetMtu(int bytes) { g_mtu = bytes; }
 LoginResult Login(const std::string &hostName, int port, const std::string &name, const std::string &token, int timeoutMs, uint8_t role) {
     LoginResult res;
     if (!g_init) {
@@ -93,6 +103,7 @@ LoginResult Login(const std::string &hostName, int port, const std::string &name
     Disconnect(0);
     g_host = enet_host_create(nullptr, 1, kNumChannels, 0, 0);
     if (!g_host) { res.error = "cannot create socket"; return res; }
+    if (g_mtu) g_host->mtu = (enet_uint32)g_mtu;   // the server takes the smaller of both sides
     ENetAddress addr{};
     if (enet_address_set_host(&addr, hostName.c_str()) != 0) { res.error = "bad server address " + hostName; return res; }
     addr.port = (enet_uint16)port;
@@ -137,6 +148,8 @@ LoginResult Login(const std::string &hostName, int port, const std::string &name
     AuthResultMsg ar;
     if (!Get(r, ar) || !ar.ok) { res.error = ar.reason.empty() ? "auth refused" : ar.reason; Disconnect(0); return res; }
     res.ok = true;
+    g_playing = true;
+    g_expelled.clear();
     res.playerUuid = ar.playerUuid;
     res.newToken = ar.newToken;
     res.netId = ar.netId;
@@ -151,7 +164,9 @@ bool Connected() { return g_connected && g_peer; }
 uint16_t SelfNetId() { return Connected() ? g_selfNetId : 0; }
 uint32_t Logins() { return g_logins; }
 
+std::string TakeExpelled() { return std::exchange(g_expelled, std::string()); }
 void Disconnect(int flushMs) {
+    g_playing = false;
     g_manual = true;
     if (g_peer) {
         enet_peer_disconnect(g_peer, 0);

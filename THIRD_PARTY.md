@@ -8,6 +8,9 @@
 | Zorua sprites from [PMDCollab SpriteCollab](https://github.com/PMDCollab/SpriteCollab), by baronessfaron, Emmuffin and MilesFarber | `godeye/frontend/zorua/`, `godeye/launcher/zorua*.ico` (made from them) | [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/); Zorua is © Nintendo / Creatures / GAME FREAK (see `godeye/frontend/zorua/CREDITS.md`) |
 | Shader names from [CodeWalker](https://github.com/dexyfex/CodeWalker) | `tools/godeye-map/ShaderNames.cs` | MIT |
 | Native names and hashes from [alloc8or/gta5-nativedb-data](https://github.com/alloc8or/gta5-nativedb-data) | `client/gta-plugin/src/engine/natives.h`, `gori-online/nativehashes.h` (generated) | see that repository |
+| [Inter](https://rsms.me/inter/) and [Hack](https://sourcefoundry.org/hack/) fonts | `apps/ui/fonts/` | SIL OFL 1.1 and Hack's MIT / Bitstream Vera (license files next to them) |
+| Rust crates of `apps/`, `link/`, `godeye/server/` and `island-builder/GoriBrowser/` | downloaded by Cargo | each crate's own license |
+| [CodeWalker.Core](https://github.com/dexyfex/CodeWalker), [NetTopologySuite](https://github.com/NetTopologySuite/NetTopologySuite) | used by `island-builder/`, not included | MIT, BSD-3 |
 
 ## Not included (you need to get them yourself)
 

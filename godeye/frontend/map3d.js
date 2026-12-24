@@ -497,7 +497,7 @@ function build() {
   scene.fog = new THREE.Fog(0x9ec4e8, 6000, 16000);
   camera = new THREE.PerspectiveCamera(55, 1, 1, 42000);
   camera.up.set(0, 0, 1);
-  hemi = new THREE.HemisphereLight(0xdfefff, 0x6b5a45, 1.6);
+  hemi = new THREE.HemisphereLight(0xdfefff, 0x7d6c55, 1.6);
   scene.add(hemi);
   sun = new THREE.DirectionalLight(0xfff2dd, 1.8);
   sun.position.set(-3000, -2000, 5000);
@@ -517,7 +517,9 @@ function build() {
   scene.add(sky);
   // the sea is opaque: through a see-through sea the earth backdrop below showed as dark wedges over open water
   seaMat = new THREE.MeshPhongMaterial({ color: 0x1f6d9c, specular: 0x6f8fa8, shininess: 60 });
-  waterMat = new THREE.MeshPhongMaterial({ color: 0x3a7da3, specular: 0x6f8fa8, shininess: 60, transparent: true, opacity: 0.85, side: THREE.DoubleSide });
+  waterMat = new THREE.MeshPhongMaterial({ color: 0x24596f, specular: 0x6f8fa8, shininess: 60, transparent: true, opacity: 0.85, side: THREE.DoubleSide });
+  waterShader(seaMat, true);
+  waterShader(waterMat, false);
   root = new THREE.Group();
   scene.add(root);
   waterGroup = new THREE.Group();
@@ -527,6 +529,65 @@ function build() {
   waterGroup.add(sea);
   playerGroup = new THREE.Group();
   scene.add(playerGroup);
+}
+
+// ---- the water (2026-12-22): shallows and depths from app.js's coast map, small waves that catch the sun, the sky
+// mirrored at a low angle, a thin line of foam on the shore. Nothing moves: a still view must cost nothing.
+const seaU = { coastMap: { value: null }, coastRect: { value: new THREE.Vector4(0, 0, 1, 1) }, coastOn: { value: 0 }, skyCol: { value: new THREE.Color(0xbcd8f0) }, seaLight: { value: 1 } };
+function waterShader(m, sea) {
+  m.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, seaU);
+    sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\nvarying vec2 vSea;")
+      .replace("#include <project_vertex>", "#include <project_vertex>\nvSea = (modelMatrix * vec4(transformed, 1.0)).xy;");
+    sh.fragmentShader = sh.fragmentShader.replace("#include <common>", `#include <common>
+varying vec2 vSea;
+uniform sampler2D coastMap; uniform vec4 coastRect; uniform float coastOn, seaLight; uniform vec3 skyCol;
+float wHash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+float wNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(wHash(i), wHash(i + vec2(1, 0)), f.x), mix(wHash(i + vec2(0, 1)), wHash(i + vec2(1, 1)), f.x), f.y); }
+// waves of three sizes, each fading out before it is smaller than a pixel
+float wave(vec2 p) {
+  float w = max(length(dFdx(p)), length(dFdy(p))), h = 0.0;
+  h += wNoise(p * 0.012 + 7.0) * 9.0 * smoothstep(80.0, 20.0, w);
+  h += wNoise(vec2(p.x * 0.05 + p.y * 0.02, p.y * 0.07) + 3.0) * 1.6 * smoothstep(12.0, 4.0, w);
+  h += wNoise(vec2(p.x * 0.24 - p.y * 0.1, p.y * 0.3)) * 0.34 * smoothstep(3.0, 0.8, w);
+  return h;
+}
+float seaFoam = 0.0;`)
+      .replace("#include <color_fragment>", `#include <color_fragment>
+${sea ? `{
+  float d = 2000.0;
+  if (coastOn > 0.5) { vec2 u = (vSea - coastRect.xy) / coastRect.zw; if (all(greaterThan(u, vec2(0.0))) && all(lessThan(u, vec2(1.0)))) { float v = texture2D(coastMap, u).r; d = v * v * 2000.0; } }
+  d *= 0.75 + 0.5 * wNoise(vSea * 0.006);
+  vec3 c = mix(vec3(0.06, 0.2, 0.2), vec3(0.018, 0.105, 0.145), smoothstep(0.0, 80.0, d));
+  c = mix(c, vec3(0.008, 0.055, 0.1), smoothstep(60.0, 380.0, d));
+  c = mix(c, vec3(0.005, 0.034, 0.072), smoothstep(350.0, 1700.0, d));
+  diffuseColor.rgb = mix(c, c * (0.82 + 0.36 * wNoise(vSea * 0.0013 + 20.0)), smoothstep(100.0, 900.0, d)) * seaLight;
+  float w = max(length(dFdx(vSea)), length(dFdy(vSea)));
+  seaFoam = smoothstep(15.0, 3.0, d) * smoothstep(0.35, 0.75, wNoise(vSea * 0.11) * 0.6 + wNoise(vSea * 0.4) * 0.4) * smoothstep(14.0, 2.0, w) * 0.55;
+}` : "diffuseColor.rgb *= 0.9 + 0.2 * wNoise(vSea * 0.02);"}`)
+      .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>
+{
+  float w = max(0.35, max(length(dFdx(vSea)), length(dFdy(vSea))));
+  float h0 = wave(vSea), hx = wave(vSea + vec2(w, 0.0)), hy = wave(vSea + vec2(0.0, w));
+  normal = normalize((viewMatrix * vec4(normalize(vec3(-(hx - h0) / w * 0.55, -(hy - h0) / w * 0.55, 1.0)), 0.0)).xyz);
+}`)
+      .replace("#include <opaque_fragment>", `{
+  float fres = 0.02 + 0.98 * pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 5.0);
+  outgoingLight = mix(outgoingLight, skyCol, fres * 0.75);
+  outgoingLight = mix(outgoingLight, vec3(0.75, 0.82, 0.84) * seaLight, seaFoam);
+}
+#include <opaque_fragment>`);
+  };
+  m.customProgramCacheKey = () => "water|" + sea;
+}
+export function coastReady() {
+  if (typeof coast === "undefined" || !coast || !scene) return;
+  const t = new THREE.DataTexture(coast.dist, coast.w, coast.h, THREE.RedFormat);
+  t.unpackAlignment = 1; t.magFilter = t.minFilter = THREE.LinearFilter; t.needsUpdate = true;
+  seaU.coastMap.value = t;
+  seaU.coastRect.value.set(coast.x0, coast.y0, coast.w * coast.px, coast.h * coast.px);
+  seaU.coastOn.value = 1;
+  redraw();
 }
 
 // a backdrop under the models: the lowest ground of each 25 m cell (map.json's zmin), 3 m lower still, so the few spots
@@ -610,12 +671,15 @@ function updateSky() {
   if (up > 0) sunDir.set(Math.cos(ang) * 5000, -2500, Math.max(400, up * 6000)).normalize();
   else sunDir.set(-2000, 1500, 5000).normalize();
   sunUp = up;
-  sun.intensity = mix(a[3], b[3]) * (1 - grey * 0.65);
+  sun.intensity = mix(a[3], b[3]) * 1.15 * (1 - grey * 0.6);
   sun.color.set(up > 0 && up < 0.35 ? 0xffc890 : up > 0 ? 0xfff2dd : 0x9fb4ff);
   hemi.intensity = mix(a[4], b[4]) * (1 - grey * 0.25);
-  hemi.color.copy(cTop).lerp(c1.setHex(0xffffff), 0.55);
-  seaMat.color.setHex(0x1f6d9c).lerp(cHor, 0.15).multiplyScalar(1 - night * 0.6);
-  waterMat.color.setHex(0x3a7da3).lerp(cHor, 0.2).multiplyScalar(1 - night * 0.6);
+  hemi.color.copy(cTop).lerp(c1.setHex(0xffffff), 0.6);
+  // the game's textures are dark on their own: by day the picture is exposed for them (2026-12-22), at night less
+  renderer.toneMappingExposure = 2.05 - night * 0.75 + grey * 0.25;
+  seaU.seaLight.value = 1 - night * 0.55;
+  seaU.skyCol.value.copy(cHor).multiplyScalar(0.55 - night * 0.2);
+  waterMat.color.setHex(0x24596f).lerp(cHor, 0.2).multiplyScalar(1 - night * 0.6);
   for (const m of [seaMat, waterMat]) m.specular.setHex(0x6f8fa8).multiplyScalar(1 - night * 0.8);   // no sun glare at night
   // window lights: faint by day, full at night, gone in a blackout
   const glow = w?.blackout ? 0 : 0.12 + night * 0.88;
@@ -882,6 +946,34 @@ function updateGadgets(now) {
 }
 let gadgetKey = "", chasing = false;
 
+// marks and supply crates (places.js): a post of light on the ground there, with its name
+const placeMarks = new Map();
+function updatePlaces() {
+  const now = livePlaces(), seen = new Set(now.map((p) => p.id));
+  for (const p of now) {
+    let mk = placeMarks.get(p.id);
+    if (!mk) {
+      const g = map?.grid, i = g ? Math.floor((p.x - g.x0) / g.cell) : 0, j = g ? Math.floor((p.y - g.y0) / g.cell) : 0;
+      const z = g && i >= 0 && j >= 0 && i < g.w && j < g.h ? Math.max(0, g.z[j * g.w + i]) : 0;
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 16, 1, true), new THREE.MeshBasicMaterial({ color: placeColor(p), transparent: true, opacity: 0.45, side: THREE.DoubleSide, depthWrite: false }));
+      body.rotation.x = Math.PI / 2;
+      const group = new THREE.Group();
+      mk = { group, body, label: label(placeName(p).slice(0, 26), placeColor(p)), at: new THREE.Vector3(p.x, p.y, z), k: 0 };
+      group.position.copy(mk.at);
+      group.add(body, mk.label);
+      playerGroup.add(group);
+      placeMarks.set(p.id, mk);
+      playersMoved = true;
+    }
+    const k = Math.max(0.6, camera.position.distanceTo(mk.at) / 160);
+    if (Math.abs(k - mk.k) < 0.01) continue;
+    mk.k = k; playersMoved = true;
+    mk.body.scale.set(1.2 * k, 26 * k, 1.2 * k); mk.body.position.z = 13 * k;
+    mk.label.position.set(0, 0, 29 * k); mk.label.scale.set(16 * k, 4 * k, 1);
+  }
+  for (const [id, mk] of placeMarks) if (!seen.has(id)) { mk.group.removeFromParent(); placeMarks.delete(id); playersMoved = true; }
+}
+
 // ---------------------------------------------------------------- camera
 // the sun's shadows: on when looking at the streets from up close (by day), a box round the point looked at
 let sunUp = 1, shadowKey = "";
@@ -960,6 +1052,7 @@ function resize3d() {
 function frame(now) {
   if (!running) return;
   updateGadgets(now);
+  updatePlaces();
   if (chase) {   // driving a hack: the camera sits behind it, turning with it (the wheel still zooms)
     if (!chasing) { chasing = true; orbit.dist = 45; orbit.pitch = 0.42; }
     const want = -chase.h * Math.PI / 180;
@@ -1002,6 +1095,7 @@ export async function start() {
       index = await r.json();
       for (const info of index.tiles) tiles.set(info.x + "," + info.y, { info, far: null, near: null, loading: 0, nearWanted: false });
       addWater();
+      coastReady();
       addBackdrop();
       fetch(BASE + "hd/index.json", { cache: "no-cache" }).then((r) => (r.ok ? r.json() : null)).then((j) => {
         if (!j?.cells) return;

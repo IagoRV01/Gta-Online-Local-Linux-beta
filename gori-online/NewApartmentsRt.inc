@@ -192,14 +192,18 @@ static void NaptFeedDynasty8(std::vector<int> &slots) {
 // some of our tower flats stand just inside a facade whose lit-window panels are drawn on
 // both sides: from inside they float right outside the glass. While you are in such a flat those models are hidden (you
 // can't see your own tower's facade from inside it anyway); IslandBuilder aptclash lists them (two-sided faces at the glass)
-struct NaptHide { const char *id; const char *models[2]; };
+// 2026-12-24: the whole tower now, with its trim. The walls are not drawn from behind, but cornices, balcony rails and
+// banners are, and hung in the air outside the glass (sm12, vw02); without the tower the view is simply the city
+struct NaptHide { const char *id; const char *models[4]; };
 static const NaptHide NAPT_HIDE[] = {
-    {"dt10", {"dt1_10_dt1_emissive_dt1_10b", nullptr}},
-    {"dt12", {"dt1_12_dt1_emissive_dt1_12b", "dt1_12_dt1_emissive_dt1_12c"}},
-    {"sm12", {"sm_13_emissive_emb", nullptr}},
-    {"sm18", {"kt1_05_kt1_emissive_kt1_05", nullptr}},
-    {"sm01", {"sm_15_emissive", nullptr}},
-    {"mw34", {"kt1_02_kt1_emissive_kt1_02", nullptr}},
+    {"dt10", {"dt1_10_dt1_emissive_dt1_10b", "dt1_10_build1", "dt1_10_decal00", nullptr}},
+    {"dt12", {"dt1_12_dt1_emissive_dt1_12b", "dt1_12_dt1_emissive_dt1_12c", "dt1_12_build2", "dt1_12_carpark_ov5"}},
+    {"dt09", {"dt1_09_building_01", nullptr}},
+    {"sm12", {"sm_13_emissive_emb", "sm_13_bld2", "sm_13_bld2_dtl", nullptr}},
+    {"sm18", {"kt1_05_kt1_emissive_kt1_05", "hei_kt1_05_01", nullptr}},
+    {"sm01", {"sm_15_emissive", "hei_sm_15_bld2", "sm_15_bld2_dtl", nullptr}},
+    {"vw02", {"hw1_02_emissive_02b", "hw1_02_bld3x", "hw1_02_detail1", nullptr}},
+    {"mw34", {"kt1_02_kt1_emissive_kt1_02", "kt1_02_skyscraper", nullptr}},
     // Hawick Gardens (2026-11-15): the apartment storey's outside skin (IslandBuilder Hawick.cs), reflective glass in front
     // of the flat's clear glass so the tower is whole from the street
     {"hg_sky", {"islaneon_hg_towera_skin", nullptr}},

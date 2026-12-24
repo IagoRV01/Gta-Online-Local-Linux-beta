@@ -16,8 +16,11 @@ struct LoginResult {
 };
 
 // Connect + Hello + Auth. timeoutMs covers the whole handshake.
+void SetMtu(int bytes);   // before Login: the biggest UDP packet to send and get (0 = the LAN's)
 LoginResult Login(const std::string &host, int port, const std::string &name, const std::string &token, int timeoutMs,
                   uint8_t role = proto::kRolePlayer);   // kRoleCamera: a camera client (Phase 12)
+// the host sent us out while playing: its words, once ("" = it did not)
+std::string TakeExpelled();
 bool Connected();
 uint16_t SelfNetId();       // our netId on the server (0 when offline)
 uint32_t Logins();          // how many times we logged in (a restarted server can hand out the same netId again)

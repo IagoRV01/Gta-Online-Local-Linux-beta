@@ -7,6 +7,7 @@
 #include "game/profile_store.h"
 #include "game/economy.h"
 #include "game/jobs.h"
+#include "game/link.h"
 
 namespace sync {
 
@@ -42,7 +43,16 @@ static std::string ToJsonText(const character::Character &c) { return json::Writ
 static bool Connect(std::string &status) {
     if (!g_set.enabled) { status = "server disabled in client.toml"; return false; }
     std::string token = profile_store::LoadToken();
-    net::LoginResult r = net::Login(g_set.host, g_set.port, g_set.playerName, token, 3500);
+    if (g_set.invite) {   // the link first: a direct path can take some seconds to open
+        int port = link::Start(g_set.playerName);
+        unsigned long long end = GetTickCount64() + (g_lastReconnect ? 200 : 20000);   // (while playing, a retry never waits for it)
+        while (port && link::Get().phase == 1 && GetTickCount64() < end) gta::Wait(0);
+        if (!port || link::Get().phase != 2) { status = link::Line(); LOGW("sync", g_set.playerName.c_str(), "offline: %s", status.c_str()); return false; }
+        g_set.host = "127.0.0.1";
+        g_set.port = port;
+    }
+    net::SetMtu(g_set.invite ? 1100 : 0);   // what fits a packet of the link (link/src/lib.rs GAME_MTU)
+    net::LoginResult r = net::Login(g_set.host, g_set.port, g_set.playerName, token, g_set.invite ? 6000 : 3500);
     if (!r.ok) { status = r.error; LOGW("sync", g_set.playerName.c_str(), "offline: %s", r.error.c_str()); return false; }
     if (!r.newToken.empty()) { profile_store::SaveToken(r.newToken); LOGI("sync", g_set.playerName.c_str(), "account created on the server; token stored"); }
     status = "online";
@@ -67,7 +77,9 @@ static bool Upload(character::Character &c, uint32_t base, const char *why) {
     return true;
 }
 
+static bool g_out = false;   // the host took us out of this session
 Begin Start(character::Character &c, std::string &status) {
+    g_out = false;
     character::Character local;
     std::string err;
     bool haveLocal = profile_store::Exists() && profile_store::Load(local, err);
@@ -140,8 +152,18 @@ void Finish(character::Character &c) {
 }
 
 void Tick(character::Character &c, bool active) {
+    if (g_set.invite) {   // the host sent us out, or changed the code: say it once
+        static bool told = false;
+        bool refused = link::Get().phase == 3;
+        if (refused && !told) gta::Notify("~r~" + link::Get().text);
+        told = refused;
+    }
     net::Service();
-    if (!active || !g_set.enabled || net::Connected()) return;
+    if (std::string why = net::TakeExpelled(); !why.empty()) {   // out: it plays on alone and does not knock again by itself
+        g_out = true;
+        gta::Notify("~r~" + why + "~s~  You are in your own world now. To come back, enter GTA Online again.");
+    }
+    if (!active || !g_set.enabled || net::Connected() || g_out) return;
     unsigned long long now = GetTickCount64();
     if (now - g_lastReconnect < 30000) return;
     g_lastReconnect = now;
@@ -165,6 +187,7 @@ bool Online() { return net::Connected(); }
 std::string StatusLine() {
     if (!g_set.enabled) return "server disabled";
     if (!net::Connected()) return "offline (local save)";
+    if (g_set.invite) return "online by invite (" + std::to_string(net::RttMs()) + " ms" + (link::Get().direct ? ")" : ", relay)");
     return "online " + g_set.host + " (" + std::to_string(net::RttMs()) + " ms)";
 }
 

@@ -56,8 +56,10 @@ Sin servidores de Rockstar, sin Internet y sin cuentas de terceros: todo vive en
 **Limitaciones conocidas:** el nivel de búsqueda es del juego de cada jugador (como en Online), y de los NPC de
 otros juegos no se copian los golpes cuerpo a cuerpo ni subir escaleras de mano; solo funciona con la versión
 **1.0.3889** de GTA V Legacy (no con GTA V Enhanced); los trabajos de Online son recreaciones, no los
-originales de Rockstar. El mapa propio del autor (Isla Neón, Hawick Gardens, la torre Mile High Club y sus pisos) no se
-publica porque lleva piezas hechas con archivos del juego; sin él, el mod no enseña nada que dependa de ese mapa.
+originales de Rockstar. El mapa propio del autor (Isla Neón, Hawick Gardens, la torre Mile High Club y sus pisos) se
+publica como código, en `island-builder/`. El paquete terminado no, porque lleva piezas hechas con archivos del juego:
+se genera con tu propio juego (`island-builder/docs/README.md` dice qué falta). Sin él, el mod no enseña nada que
+dependa de ese mapa.
 
 ## GodEye: la partida vista (y jugada) desde el navegador
 
@@ -132,12 +134,16 @@ ScriptHookV en tiempo de ejecución con `GetProcAddress`.
 client/gta-plugin/   LocalOnline.asi (C++20)
 client/linux/        deploy.sh: copia el cliente a un PC Linux por SSH
 gori-online/         GoriOnline.asi (C++20) y sus generadores de datos (tools/)
+island-builder/      el programa que escribe el mapa: Isla Neón, Hawick, el Mile High Club y sus interiores (C#)
+island-builder/GoriBrowser/   el navegador web de los ordenadores de dentro del juego (Rust + CEF)
+apps/                las apps de Windows, servidor y lanzador (Rust)
+link/                el servidor privado por internet, sin abrir puertos (Rust + iroh)
 server/              LocalOnlineServer.exe, esquema SQLite y scripts de Windows
 shared/              protocolo de red y código común cliente/servidor
 config/              server.example.toml y client.example.toml
 tests/               tests unitarios (se ejecutan en cada ./build.sh)
 tools/netprobe/      cliente de prueba de red
-godeye/              GodEye: backend (Node.js), web, lanzador GodEye.exe, Worker de Cloudflare, sprites de Zorua
+godeye/              GodEye: GodEye.exe (Rust: servidor web y lanzador), web, Worker de Cloudflare, sprites de Zorua
 tools/godeye-map/    genera los mapas 2D/3D de GodEye desde tus archivos del juego (no se publican)
 docs/                guía de instalación y documentación técnica
 third_party/         ENet y SQLite (ver THIRD_PARTY.md)

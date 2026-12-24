@@ -186,7 +186,7 @@ void Server::AdminApiLine(AdminConn &a, const std::string &line) {
         if (t == "auth" && SameSecret(v.Str("secret", ""), cfg_.adminSecret)) {
             a.authed = true;
             a.out += "{\"t\":\"hello\",\"server\":\"" + Esc(cfg_.name) + "\",\"protocol\":" + std::to_string(kProtocolVersion) +
-                     ",\"tick\":" + std::to_string(cfg_.tickRate) + ",\"telemetry\":" + std::to_string(cfg_.telemetryHz) + ",\"cctv\":[";
+                     ",\"max\":" + std::to_string(cfg_.maxPlayers) + ",\"tick\":" + std::to_string(cfg_.tickRate) + ",\"telemetry\":" + std::to_string(cfg_.telemetryHz) + ",\"cctv\":[";
             for (size_t i = 0; i < cfg_.cctv.size(); ++i)
                 a.out += (i ? "," : "") + std::string("{\"id\":\"") + Esc(cfg_.cctv[i].id) + "\",\"name\":\"" + Esc(cfg_.cctv[i].name) +
                          "\",\"zone\":\"" + Esc(cfg_.cctv[i].zone) + "\"}";
@@ -200,6 +200,15 @@ void Server::AdminApiLine(AdminConn &a, const std::string &line) {
         return;
     }
     if (t == "full") AdminTelemetry(a, true);
+    else if (t == "accounts") a.out += "{\"t\":\"reply\",\"id\":" + std::to_string((long long)v.Num("id", 0)) + ",\"accounts\":" + AccountsJson() +
+        ",\"pvp\":" + (cfg_.pvp ? "true" : "false") + ",\"registration\":" + (cfg_.allowRegistration ? "true" : "false") + ",\"maxPlayers\":" + std::to_string(cfg_.maxPlayers) + "}\n";
+    else if (t == "shutdown") { LOGI("server", "-", "the host turns the server off"); wantStop_ = true; }
+    else if (t == "backup") {
+        std::string why;
+        bool ok = db_->Backup(v.Str("file", ""), why);
+        LOGI("database", "-", "backup to %s: %s", v.Str("file", "").c_str(), ok ? "ok" : why.c_str());
+        a.out += "{\"t\":\"reply\",\"id\":" + std::to_string((long long)v.Num("id", 0)) + ",\"ok\":" + (ok ? "true" : "false") + ",\"error\":\"" + Esc(why) + "\"}\n";
+    }
     else if (t == "cmd") {
         std::string cmd = v.Str("line", "");
         long long id = (long long)v.Num("id", 0);

@@ -8,6 +8,9 @@
 # Prefer a wired address: some mesh Wi-Fi networks isolate their clients from each other.
 address = "192.168.1.10"
 port = 4499
+# A friend's server over the internet: the invite code its host copied from GodEye (Control panel > Friends over the
+# internet). Easier: copy the code and select "Paste Invite Code" on the start screen. Needs LocalOnlineLink.dll here.
+# invite = "GTAO-..."
 enabled = true            # false = never connect (pure local play)
 
 [player]

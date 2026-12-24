@@ -85,8 +85,38 @@ void FadeIn(int ms) { N(N_DO_SCREEN_FADE_IN, ms); }
 
 // ---------------------------------------------------------------- HUD
 void Notify(const std::string &text) {
-    N(N_BEGIN_TEXT_COMMAND_THEFEED_POST, "STRING");
+    // one piece of text holds 99 bytes: a longer message goes in several (this label of the game's shows them one after another)
+    N(N_BEGIN_TEXT_COMMAND_THEFEED_POST, text.size() > 99 ? "CELL_EMAIL_BCON" : "STRING");
+    for (size_t at = 0, n = 0; (at < text.size() || !at) && n < 6; ++n) {
+        size_t end = at + 99 < text.size() ? at + 99 : text.size();
+        if (end < text.size()) { size_t sp = text.rfind(' ', end); if (sp != std::string::npos && sp > at + 40) end = sp; while (end > at + 1 && ((unsigned char)text[end] & 0xC0) == 0x80) --end; }
+        N(N_ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME, text.substr(at, end - at).c_str());
+        if (end == at) break;
+        at = end;
+    }
+    N<int>(N_END_TEXT_COMMAND_THEFEED_POST_TICKER, 0, 1);
+}
+void Busy(const std::string &text) {
+    if (text.empty()) { N(N_BUSYSPINNER_OFF); return; }
+    N(N_BEGIN_TEXT_COMMAND_BUSYSPINNER_ON, "STRING");
     N(N_ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME, text.c_str());
+    N(N_END_TEXT_COMMAND_BUSYSPINNER_ON, 4);
+}
+void NotifyPlayers(const char *label, const char *fallback, const std::string &a, const std::string &b) {
+    bool own = NB(N<int>(N_DOES_TEXT_LABEL_EXIST, label));   // Online's own line, in the game's language
+    if (own) {
+        N(N_BEGIN_TEXT_COMMAND_THEFEED_POST, label);
+        for (const std::string *n : {&a, &b}) {
+            if (n->empty()) continue;
+            N(N_SET_COLOUR_OF_NEXT_TEXT_COMPONENT, 0);
+            N(N_ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME, ("<C>" + *n + "</C>").c_str());
+        }
+    } else {
+        std::string t = fallback;
+        for (const std::string *n : {&a, &b}) { size_t i = t.find("~a~"); if (i != std::string::npos) t.replace(i, 3, "<C>" + *n + "</C>"); }
+        N(N_BEGIN_TEXT_COMMAND_THEFEED_POST, "STRING");
+        N(N_ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME, t.c_str());
+    }
     N<int>(N_END_TEXT_COMMAND_THEFEED_POST_TICKER, 0, 1);
 }
 void Help(const std::string &text) {
@@ -127,6 +157,10 @@ void Big(const std::string &title, const std::string &sub, int ms) {
 void DisableAllControls() { N(N_DISABLE_ALL_CONTROL_ACTIONS, 0); }
 void DisableControl(int a) { N(N_DISABLE_CONTROL_ACTION, 0, a, 1); }
 bool JustPressed(int a) { return NB(N<int>(N_IS_DISABLED_CONTROL_JUST_PRESSED, 0, a)) || NB(N<int>(N_IS_CONTROL_JUST_PRESSED, 0, a)); }
+// one of the plugins' menus or the phone has the controller: its d-pad is not also the player list or an ATM
+bool MenuUp() {
+    return !NB(N<int>(N_IS_CONTROL_ENABLED, 0, 51)) || N<int>(N_GET_NUMBER_OF_THREADS_RUNNING_THE_SCRIPT_WITH_THIS_HASH, Joaat("cellphone_flashhand")) > 0;
+}
 bool Pressed(int a) { return NB(N<int>(N_IS_DISABLED_CONTROL_PRESSED, 0, a)) || NB(N<int>(N_IS_CONTROL_PRESSED, 0, a)); }
 
 bool Keyboard(const char *title, const std::string &initial, int maxLen, std::string &out) {

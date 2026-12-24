@@ -10,6 +10,7 @@
 <script src="video.js" defer></script>
 <script src="game.js" defer></script>
 <script src="zorua.js" defer></script>
+<script src="places.js" defer></script>
 <script src="panel.js" defer></script>
 </head>
 <body>
@@ -51,8 +52,10 @@
       <div class="pgrid">
         <article class="pcard"><h3>This PC</h3><div id="pSystem"></div></article>
         <article class="pcard"><h3>Game server</h3><div id="pServer"></div>
-          <div class="btns"><button id="autoBtn">Start with Windows: …</button></div>
+          <div class="btns"><button id="autoBtn" class="ghost">Start with Windows: …</button></div>
           <p class="pnote">On: when this PC starts and you log in, the game server and GodEye start by themselves.</p></article>
+        <article class="pcard pwide"><h3>Friends over the internet</h3><div id="pNet"></div>
+          <p class="pnote">On: friends join your server from their own homes with the invite code, without opening ports on the router. They get the game and this GodEye. Send the code only to people you trust; a new code shuts the old one.</p></article>
         <article class="pcard"><h3>GodEye</h3><div id="pGodEye"></div></article>
         <article class="pcard"><h3>Settings</h3>
           <form id="pSettings" class="pform">
@@ -96,6 +99,7 @@
       <button id="zin" title="Zoom in" aria-label="Zoom in">+</button>
       <button id="zout" title="Zoom out" aria-label="Zoom out">−</button>
       <button id="fit" title="Show every player" aria-label="Show every player">⤢</button>
+      <button id="rwBtn" title="Rewind the last half hour" aria-label="Rewind the last half hour" hidden>↺</button>
     </div>
     <div class="layers" role="group" aria-label="Map layers">
       <label id="lySatRow" hidden><input type="checkbox" id="lySat" checked> Satellite</label>
@@ -105,12 +109,14 @@
       <label><input type="checkbox" id="lyLights"> Traffic lights</label>
     </div>
     <div class="coords" id="coords"></div>
+    <div class="mapmenu" id="mapMenu" hidden></div>
+    <div class="rewind" id="rwBar" hidden><button id="rwPlay" class="ghost">Pause</button><input id="rwSlide" type="range" min="0" max="1800" value="0" aria-label="When"><b id="rwTime"></b><select id="rwSpeed" aria-label="Speed"><option value="5">×5</option><option value="15" selected>×15</option><option value="60">×60</option></select><button id="rwClose" class="ghost">Live</button></div>
     <div class="nomap" id="nomap" hidden>No map data: run <code>tools/godeye-map</code> (see godeye/README.md).</div>
   </section>
   <aside class="side" aria-label="Players and control">
     <section id="control" class="control" hidden>
       <h2>Control <span><span id="credits" class="credits"></span> <span id="roleTag" class="count"></span></span></h2>
-      <div class="ctl" data-need="wanted alert roadblock">
+      <div class="ctl" data-need="wanted alert roadblock heli spikes">
         <h4>Police · <span id="targetName" class="muted">pick a player on the list</span></h4>
         <div class="btns">
           <button data-act="wanted" data-value="+1">+1 ★</button>
@@ -118,14 +124,20 @@
           <button data-act="wanted" data-value="0">Clear ★</button>
           <button data-act="alert">Police alert</button>
           <button data-act="roadblock">Roadblock</button>
+          <button data-act="spikes">Spike strips</button>
+          <button data-act="heli">Helicopter</button>
         </div>
       </div>
-      <div class="ctl" data-need="drone rcbomb taxis">
+      <div class="ctl" data-need="drone rcbomb taxis emp brakes jam swarm">
         <h4>Hacks · <span class="muted">on the selected player</span></h4>
         <div class="btns">
           <button data-act="drone">Taser drone</button>
           <button data-act="rcbomb">RC Bandito C4</button>
           <button data-act="taxis">Hack Knoway</button>
+          <button data-act="emp">EMP</button>
+          <button data-act="brakes">Cut brakes</button>
+          <button data-act="jam">Jam radar</button>
+          <button data-act="swarm">Traffic attack</button>
         </div>
       </div>
       <div class="ctl" data-need="freerc freeknoway">
@@ -145,11 +157,11 @@
         </div>
       </div>
       <div class="ctl" data-need="blackout">
-        <h4>Power</h4>
+        <h4>Power <select id="blackoutSecs" aria-label="How long"><option value="60">1 min</option><option value="120" selected>2 min</option><option value="300">5 min</option><option value="0">until changed</option></select></h4>
         <div class="btns"><button data-act="blackout" data-value="on">Blackout</button><button data-act="blackout" data-value="off">Lights on</button></div>
       </div>
       <div class="ctl" data-need="weather time">
-        <h4>World</h4>
+        <h4>World <select id="weatherPick" aria-label="Any weather"><option value="">All weathers…</option><option value="EXTRASUNNY">Sunny</option><option value="CLEAR">Clear</option><option value="CLOUDS">Clouds</option><option value="OVERCAST">Overcast</option><option value="SMOG">Smog</option><option value="FOGGY">Fog</option><option value="RAIN">Rain</option><option value="CLEARING">Clearing</option><option value="THUNDER">Storm</option><option value="SNOWLIGHT">Light snow</option><option value="SNOW">Snow</option><option value="BLIZZARD">Blizzard</option><option value="XMAS">Christmas snow</option><option value="HALLOWEEN">Halloween</option></select></h4>
         <div class="btns">
           <button data-act="weather" data-value="EXTRASUNNY">Sunny</button>
           <button data-act="weather" data-value="RAIN">Rain</button>
@@ -163,7 +175,21 @@
           <button data-act="time" data-value="day">Day</button>
           <button data-act="time" data-value="dusk">Dusk</button>
           <button data-act="time" data-value="night">Night</button>
+          <button data-act="time" data-value="freeze">Stop the clock</button>
+          <button data-act="time" data-value="run">Run the clock</button>
         </div>
+        <form id="timeForm" class="msg"><input id="timePick" type="time" value="21:00" aria-label="Exact time"><button type="submit">Set</button></form>
+      </div>
+      <div class="ctl" data-need="drop mark heal move">
+        <h4>On the map · <span class="muted">or right-click it</span></h4>
+        <div class="btns">
+          <button data-place="drop">Supply crate</button>
+          <button data-place="mark">Mark a place</button>
+          <button data-act="mark" data-value="clear">Clear marks</button>
+          <button data-act="heal">Heal player</button>
+          <button data-place="move">Move player</button>
+        </div>
+        <div class="msg"><input id="markName" maxlength="24" placeholder="Name of the mark" aria-label="Name of the mark"></div>
       </div>
       <div class="ctl" data-need="camera">
         <h4>Cameras <select id="camPick" aria-label="Which camera"><option value="all">All cameras</option></select></h4>

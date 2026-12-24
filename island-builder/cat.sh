@@ -1,0 +1,1 @@
+CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=0 ../../ludora/tools/blender/blender.exe -b --factory-startup -t 4 -P tools_catalog.py -- "$1" "$2" 2>&1 | grep -E "Error|line [0-9]+|EXCEPTION|MISSING" | head -5

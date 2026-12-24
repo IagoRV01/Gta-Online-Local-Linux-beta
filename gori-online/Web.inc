@@ -19,13 +19,13 @@ struct RealWeb {
     bool containerLoaded = false;      // the site's own movie is in the browser
     bool needFeed = false;             // INITIALISE_WEBSITE sent, data not yet
     int mouseHoldUntil = 0;            // tests: keep an injected cursor position
-    std::set<int> priced;              // vehicle sites already given their prices (re-render once)
     const WebVehicle *viewing = nullptr; // the vehicle page on screen
     int colour = -1;                   // colour swatch picked on it (selection 8..15)
     const WebVehicle *ordered = nullptr; // ORDER pressed: buy it when the purchase page shows
     int orderColour = -1;
     int initAt = 0;                    // INITIALISE_WEBSITE time: the site id settles a few frames later
     int expect = -1;                   // the site id we navigated to (-1: followed a link)
+    int d8Style = 0;                   // the interior picked for a penthouse suite
     std::vector<int> d8Slots;          // Dynasty 8 listing slot -> PROPS index (appinternet's Global_1572029)
     int d8Sel = -1;                    // the property picked in the listing (epctLocal_630)
     int d8Fail = 0;                    // reason shown on the purchase-error page (LAR_* label code)
@@ -144,6 +144,8 @@ static void RWFeedVehicles(int site) {
         RWCall("SET_PRICES");
         N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_INT, v.page);
         N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_INT, price);
+        for (int k : {-1, 0, -1, -1, -1}) N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_INT, k);   // trade price, offer kind, offer prices, award: none
+        N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_BOOL, 1); N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_BOOL, 0);   // the price is unlocked (a vehicle without this shows a padlock)
         RWEnd();
         if (price >= 0) ++shown; else ++hidden;
     }
@@ -188,11 +190,13 @@ static void RWFeedEyefind() {
     std::snprintf(b2, sizeof b2, "BLE_%d", b + 1);
     RWSlotLabel(7, b1);
     RWSlotLabel(8, b2);
-    // GTA Online: three sponsored blocks + the featured sites (website ids)
+    // GTA Online: three sponsored blocks (index in the movie's offerMPWebsites: Legendary, Warstock, Maze Bank Foreclosures)
+    // and ten tiles (index in its allWebsites as Online builds it, without the story-only sites: Southern S.A., Elitas, DockTease, P&M Cycles, Benny's,
+    // Dynasty 8, Dynasty 8 Executive, Arena War, Maze Bank; -1 = any other site)
     RWCall("SET_DATA_SLOT");
     N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_INT, 9);
-    for (int site : {10, 12, 18}) { N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_INT, site); RWLabel("EYEDISC_SA"); }
-    for (int site : {10, 16, 11, 13, 12, 18, 21, 28, 15, 26}) N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_INT, site);
+    for (int site : {3, 7, 9}) { N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_INT, site); RWLabel("EYEDISC_SA"); }
+    for (int site : {57, 19, 14, 46, 32, 16, 75, 77, 39, -1}) N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_INT, site);
     RWEnd();
     RWCall("UPDATE_TEXT"); RWEnd();
     Log("web: eyefind fed (weather %d, news %d, bleet %d)", wv, n, b);
@@ -202,6 +206,13 @@ static void RWFeedEyefind() {
 // house and garage GTA Online sells there (property ids 1-85) that you don't own yet, one
 // SET_DATA_SLOT each: slot, name label, blip x/y, price, picture (DYN_MP_<id>), description label,
 // size class, area, kind label, on-sale flags, stilt/custom flag.
+// (func_8962) the picture's number is the property's own up to 46 only; the renovated flats show their building's
+static int D8Pic(int pid) {
+    static const uint8_t PIC[39] = {48, 49, 50, 51, 52, 57, 59, 60, 61, 62, 63, 64, 65, 66, 1, 7, 40, 42, 38, 72, 73, 74, 75, 76, 77, 78,   // 47-72
+        80, 81, 82, 83, 84, 85, 86, 87, 89, 90, 91, 92, 93};                                                                                 // 73-85
+    return pid < 47 || pid > 85 ? pid : PIC[pid - 47];
+}
+static bool D8Custom(int i) { return i >= 0 && i < NO_PROPS && O_DYN[i].pid >= 83 && O_DYN[i].pid <= 85; }   // the penthouse suites: bought with one of eight interiors
 static void RWFeedDynasty8() {
     g_rw.d8Slots.clear();
     RWCall("SET_DATA_SLOT_EMPTY"); RWEnd();
@@ -217,7 +228,7 @@ static void RWFeedDynasty8() {
         N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_FLOAT, PROPS[i].y);
         N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_INT, PROPS[i].price);
         char pic[16];
-        std::snprintf(pic, sizeof pic, "DYN_MP_%d", d.pid);
+        std::snprintf(pic, sizeof pic, "DYN_MP_%d", D8Pic(d.pid));
         N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_PLAYER_NAME_STRING, pic);
         RWLabel(d.desc);
         N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_INT, d.size);
@@ -225,7 +236,7 @@ static void RWFeedDynasty8() {
         bool special = (d.pid >= 73 && d.pid <= 85);
         RWLabel(d.pid >= 61 && d.pid <= 65 ? "DYN_UPDATEDINT" : d.pid >= 73 && d.pid <= 82 ? "DYN_STILTAPT" : d.pid >= 83 ? "DYN_CUSTOMAPT" : "");
         N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_BOOL, 0);   // on sale
-        N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_INT, 0);    // trade-in bits
+        N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_INT, D8Custom(i) ? 255 : 0);   // the interiors on offer: opens the page to pick one
         RWLabel("");                                     // rebate label
         N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_INT, 0);    // sale price
         N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_BOOL, special ? 1 : 0);
@@ -279,7 +290,7 @@ static void RWSlotMoney(int slot, const char *fmt, long long v) {
     N(N_END_TEXT_COMMAND_SCALEFORM_STRING);
     RWEnd();
 }
-static std::string MbName() { const char *n = N<const char *>(N_GET_PLAYER_NAME, N<int>(N_PLAYER_ID)); return n && *n ? n : "Gori"; }
+static std::string MbName() { char b[64] = {0}; if (LO().getPlayerName) LO().getPlayerName(b, sizeof b); return *b ? b : "Player"; }   // the name of the session, not the Steam account's
 static void MbHeader(const char *title) {   // balance, account holder, page title
     RWCall("SET_DATA_SLOT_EMPTY"); RWEnd();
     RWCall("SET_DATA_SLOT"); N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_INT, 0); RWStr("$" + std::to_string(MbBank())); RWEnd();   // the site formats it
@@ -850,7 +861,7 @@ static void RWFeedWarstock() {
         for (int k = 0; k < r.nvals; ++k) {
             const WsVal &v = r.vals[k];
             if (own && k >= 1 && v.kind == 'i' && c < n) { N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_INT, ch[c++]); continue; }
-            if (v.kind == 'b') N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_BOOL, v.i);
+            if (v.kind == 'b') N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_BOOL, own ? (SpvHasBase(own->spv) ? 0 : 1) : v.i);   // the padlock: the property it needs
             else if (v.kind == 'f') N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_FLOAT, v.f);
             else if (v.kind == 's') RWLabel(v.s);
             else N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_INT, v.i);
@@ -1028,11 +1039,7 @@ static void RWInitSite(int site) {
         RWFeedVehicles(site);
         if (site == 12) RWFeedWarstock();
         if (site == 13) RWFeedDocktease();
-        if (!g_rw.priced.count(site)) {   // the list was drawn before it had prices: draw it again
-            g_rw.priced.insert(site);
-            auto it = WEB_SITE_NAMES.find(site);
-            if (it != WEB_SITE_NAMES.end()) { RWGo(it->second); return; }
-        }
+        RWCall("UPDATE_TEXT"); RWEnd();   // draws the list, now that it has its prices (appinternet's func_8807)
         break;
     default: break;
     }
@@ -1095,7 +1102,8 @@ static void RealWebTick() {
     }
     N(N_DISABLE_ALL_CONTROL_ACTIONS, 0);
     N(N_HIDE_HUD_AND_RADAR_THIS_FRAME);
-    N(N_SET_MOUSE_CURSOR_THIS_FRAME);
+    bool kb = NB(N<int>(N_IS_USING_KEYBOARD_AND_MOUSE, 2));
+    if (kb) N(N_SET_MOUSE_CURSOR_THIS_FRAME);   // the pad moves the site's own cursor
     // site / page tracking (the movie navigates by itself when links are clicked)
     bool loaded = NB(N<int>(N_HAS_SCALEFORM_CONTAINER_MOVIE_LOADED_INTO_PARENT, mv));
     if (loaded && !g_rw.containerLoaded) {   // a site arrived (opened, or a link was followed): appinternet's INITIALISE_WEBSITE
@@ -1114,8 +1122,12 @@ static void RealWebTick() {
             int prevSite = g_rw.site, prevPage = g_rw.page;
             g_rw.site = site; g_rw.page = page;
             if (site == 18 && prevSite == 18 && g_rw.d8Sel >= 0) {   // appinternet's site-18 page logic
-                if (prevPage == 21 && page == 4) RWBuyProperty(g_rw.d8Sel);
-                else if (prevPage == 21 && page == 5) { const PropDef &pd = PROPS[g_rw.d8Sel]; N(N_SET_NEW_WAYPOINT, pd.x, pd.y); Log("web: waypoint set to %s", pd.name); }
+                if (page != 27 && prevPage != 27) g_rw.d8Style = 0;
+                if (prevPage == (D8Custom(g_rw.d8Sel) ? 27 : 21) && page == 4) {
+                    RWBuyProperty(g_rw.d8Sel);
+                    if (D8Custom(g_rw.d8Sel) && !g_rw.d8Fail) { ExSetCust(g_rw.d8Sel, "Interior Style", g_rw.d8Style); Save(); Log("web: interior style %d", g_rw.d8Style); }
+                }
+                else if ((prevPage == 21 || prevPage == 27) && page == 5) { const PropDef &pd = PROPS[g_rw.d8Sel]; N(N_SET_NEW_WAYPOINT, pd.x, pd.y); Log("web: waypoint set to %s", pd.name); }
             }
             if (site == 18 && page == 23) RWDynasty8Error();
             if (site == 18 && page == 2 && prevPage != 2 && g_rw.initSite == 18) RWFeedDynasty8();
@@ -1155,19 +1167,40 @@ static void RealWebTick() {
         int f = N<int>(N_GET_GLOBAL_ACTIONSCRIPT_FLAG, k);
         if (f != g_rw.asFlag[k]) { Log("web: actionscript flag %d: %d -> %d (site %d page %d)", k, g_rw.asFlag[k], f, g_rw.site, g_rw.page); g_rw.asFlag[k] = f; }
     }
-    // mouse
-    float mx = N<float>(N_GET_DISABLED_CONTROL_NORMAL, 2, 239), my = N<float>(N_GET_DISABLED_CONTROL_NORMAL, 2, 240);
-    if (Now() >= g_rw.mouseHoldUntil && (mx != g_rw.lastMx || my != g_rw.lastMy)) {
-        RWCall("SET_MOUSE_INPUT"); N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_FLOAT, mx); N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_FLOAT, my); RWEnd();
-        g_rw.lastMx = mx; g_rw.lastMy = my;
-    }
-    // scrolling: mouse wheel / up-down, the way appinternet does it
+    // the input, as appinternet's func_9145: the mouse moves the pointer; on a pad the left stick does, the right stick scrolls
     auto pressed = [](int c) { return NB(N<int>(N_IS_DISABLED_CONTROL_PRESSED, 2, c)); };
     auto just = [](int c) { return NB(N<int>(N_IS_DISABLED_CONTROL_JUST_PRESSED, 2, c)); };
-    if (pressed(242)) g_rw.scroll = g_rw.scroll <= 0.f ? 200.f : std::min(1000.f, g_rw.scroll + 200.f);         // wheel down
-    else if (pressed(241)) g_rw.scroll = g_rw.scroll >= 0.f ? -200.f : std::max(-1000.f, g_rw.scroll - 200.f); // wheel up
-    else if (pressed(187)) g_rw.scroll = 200.f;                                                               // frontend down
-    else if (pressed(188)) g_rw.scroll = -200.f;                                                              // frontend up
+    auto up = [](int c) { return NB(N<int>(N_IS_DISABLED_CONTROL_JUST_RELEASED, 2, c)); };
+    auto stick = [](float kind, float x, float y) {
+        RWCall("SET_ANALOG_STICK_INPUT");
+        N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_FLOAT, kind); N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_FLOAT, x); N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_FLOAT, y);
+        RWEnd();
+    };
+    auto released = [](int ev) { RWCall("SET_INPUT_RELEASE_EVENT"); N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_FLOAT, (float)ev); RWEnd(); };
+    static int st[4] = {0, 0, 0, 0};   // left x, y, right x, y last sent
+    if (NB(N<int>(N_IS_USING_CURSOR, 2)) || kb) {
+        float mx = N<float>(N_GET_DISABLED_CONTROL_NORMAL, 2, 239), my = N<float>(N_GET_DISABLED_CONTROL_NORMAL, 2, 240);
+        if (Now() >= g_rw.mouseHoldUntil && (mx != g_rw.lastMx || my != g_rw.lastMy)) {
+            RWCall("SET_MOUSE_INPUT"); N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_FLOAT, mx); N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_FLOAT, my); RWEnd();
+            g_rw.lastMx = mx; g_rw.lastMy = my;
+        }
+    }
+    if (kb) {
+        if (pressed(242)) g_rw.scroll = g_rw.scroll <= 0.f ? 200.f : std::min(1000.f, g_rw.scroll + 200.f);         // wheel down
+        else if (pressed(241)) g_rw.scroll = g_rw.scroll >= 0.f ? -200.f : std::max(-1000.f, g_rw.scroll - 200.f); // wheel up
+        else if (pressed(187)) g_rw.scroll = 200.f;                                                               // frontend down
+        else if (pressed(188)) g_rw.scroll = -200.f;                                                              // frontend up
+    } else {
+        static const int AXIS[4] = {218, 219, 220, 221};
+        int v[4];
+        for (int k = 0; k < 4; ++k) { v[k] = (int)(N<float>(N_GET_DISABLED_CONTROL_NORMAL, 2, AXIS[k]) * 127.f); if (v[k] < 10 && v[k] > -10) v[k] = 0; }
+        if (v[0] != st[0] || v[1] != st[1]) { stick(1.f, (float)v[0], (float)v[1]); st[0] = v[0]; st[1] = v[1]; }
+        if (v[2] != st[2] || v[3] != st[3]) { stick(0.f, (float)v[2], (float)v[3]); st[2] = v[2]; st[3] = v[3]; g_rw.scroll = 0.f; }
+        if (just(188)) RWInput(8);    // d-pad: from link to link
+        if (just(187)) RWInput(9);
+        if (just(189)) RWInput(10);
+        if (just(190)) RWInput(11);
+    }
     if (g_rw.scroll != 0.f) {
         g_rw.scroll *= 0.9f;
         if (g_rw.scroll < 5.f && g_rw.scroll > -5.f) g_rw.scroll = 0.f;
@@ -1176,20 +1209,17 @@ static void RealWebTick() {
         N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_BOOL, 1);
         RWEnd();
     }
-    // controller: left stick moves the cursor, right stick scrolls
-    if (!NB(N<int>(N_IS_USING_KEYBOARD_AND_MOUSE, 2))) {
-        float lx = N<float>(N_GET_DISABLED_CONTROL_NORMAL, 2, 218) * 127.f, ly = N<float>(N_GET_DISABLED_CONTROL_NORMAL, 2, 219) * 127.f;
-        float rx = N<float>(N_GET_DISABLED_CONTROL_NORMAL, 2, 220) * 127.f, ry = N<float>(N_GET_DISABLED_CONTROL_NORMAL, 2, 221) * 127.f;
-        RWCall("SET_ANALOG_STICK_INPUT"); N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_FLOAT, 1.f); N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_FLOAT, lx); N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_FLOAT, ly); RWEnd();
-        RWCall("SET_ANALOG_STICK_INPUT"); N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_FLOAT, 0.f); N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_FLOAT, rx); N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_FLOAT, ry); RWEnd();
-    }
     if (just(205)) RWInput(4);   // LB
-    if (just(206)) RWInput(6);   // RB
     if (just(207)) RWInput(5);   // LT
+    if (just(206)) RWInput(6);   // RB
     if (just(208)) RWInput(7);   // RT
+    if (up(207)) released(5);
+    if (up(208)) released(7);
+    if (just(217)) RWInput(13);  // select
     // click / accept
     if (just(237) || just(201)) {
         RWInput(16);
+        if (!kb) { stick(0.f, 0.f, 0.f); g_rw.scroll = 0.f; }
         RWCall("GET_CURRENT_SELECTION");
         g_rw.selRv = N<int>(N_END_SCALEFORM_MOVIE_METHOD_RETURN_VALUE);
     }
@@ -1206,10 +1236,19 @@ static void RealWebTick() {
             g_rw.d8Sel = g_rw.d8Slots[sel];
             Log("web: Dynasty 8 picked %s", PROPS[g_rw.d8Sel].name);
         }
+        if (g_rw.site == 18 && g_rw.page == 27 && sel >= 1 && sel <= 8) g_rw.d8Style = sel - 1;   // PURCHASE_1-8: one button per interior
         if (g_rw.viewing && sel >= 8 && sel <= 15) g_rw.colour = sel - 8;                                         // colour swatch
         else if (g_rw.viewing && sel == 0) { g_rw.ordered = g_rw.viewing; g_rw.orderColour = g_rw.colour; }        // ORDER
     }
-    // back / close: right click, ESC, B
-    if (Now() - g_rw.openedAt > 500 && (just(238) || just(202) || just(200) || just(199))) { RWClose(); return; }
+    // B / Esc / right click: the page before, or out when there is none (flag 1). Y, or the browser's own X (flag 5): out
+    if (Now() - g_rw.openedAt > 500) {
+        if (just(238) || just(202) || just(200) || just(199)) {
+            if (N<int>(N_GET_GLOBAL_ACTIONSCRIPT_FLAG, 1) != 1) { RWClose(); return; }
+            RWInput(15);
+            RWCall("GO_BACK"); RWEnd();
+            N(N_PLAY_SOUND_FRONTEND, -1, "CLICK_BACK", "WEB_NAVIGATION_SOUNDS_PHONE", 1);
+        }
+        if ((!kb && just(204)) || N<int>(N_GET_GLOBAL_ACTIONSCRIPT_FLAG, 5) != 0) { RWClose(); return; }
+    }
     N(N_DRAW_SCALEFORM_MOVIE_FULLSCREEN, mv, 255, 255, 255, 255, 0);
 }

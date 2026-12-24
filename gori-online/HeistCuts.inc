@@ -151,7 +151,7 @@ static bool PlayCut(const char *name, int roles, bool canSkip, bool world = fals
         }
         if (canSkip) {
             if (!told) { told = true; Help("As Heist leader press ~INPUT_SKIP_CUTSCENE~ to skip previously watched scenes."); }
-            if (Now() - t1 > 1000 && (NB(N<int>(N_IS_CONTROL_JUST_PRESSED, 0, 18)) || NB(N<int>(N_IS_CONTROL_JUST_PRESSED, 2, 18)))) {
+            if (Now() - t1 > 1000 && (NB(N<int>(N_IS_CONTROL_JUST_PRESSED, 0, 18)) || PadJust(18))) {
                 skipped = true;
                 N(N_DO_SCREEN_FADE_OUT, 500); Wait(600);
                 N(N_STOP_CUTSCENE_IMMEDIATELY);

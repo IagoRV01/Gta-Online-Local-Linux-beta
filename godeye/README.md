@@ -11,6 +11,8 @@ Furious films.
 - **Phase 12 (cameras):** a second GTA on the server PC as a camera client; GodEye picks what it shows.
 - **Phase 13 (live video):** that camera's picture in the browser: WebRTC on the LAN, HLS from the internet.
 - **Phase 14 (web game):** people without GTA play too: Hack Credits, hacking minigames, daily limits, bounties, events.
+- **Friends over the internet:** the control panel turns on a private link with an invite code; friends use GodEye at
+  `http://127.0.0.1:9999` through their game. See [../docs/internet-server.md](../docs/internet-server.md).
 - **GodEye.exe:** opens and closes everything from the desktop, on the graphics card you choose.
 - Design and the later phases: [../docs/godeye.md](../docs/godeye.md), [../docs/cameras.md](../docs/cameras.md).
 
@@ -20,7 +22,8 @@ GTA clients ──ENet──► LocalOnlineServer.exe ──admin API, 127.0.0.1
 
 | Folder | What |
 |---|---|
-| `backend/` | Node.js 24, TypeScript run directly (`node src/main.ts`), no npm packages. Reads the server's telemetry, adds zone/vehicle/weapon names, pushes changes to browsers, serves the web app. |
+| `server/` | **GodEye.exe**, in Rust: the web server and the desktop launcher in one file of about 21 MB. Reads the server's telemetry, adds zone/vehicle/weapon names, pushes changes to browsers, serves the web app. |
+| `backend/` | The configuration: `godeye.json`, the accounts and the vehicle names. |
 | `frontend/` | The web app: canvas map (terrain, roads, zone names, traffic lights), player markers interpolated at 60 FPS with a one-minute trail, player panel. Works on phones. |
 | `data/map.json` | **Made on your PC from your own GTA files, never committed.** Without it the map is a plain grid. |
 | `camera/` | Phase 12: starts and stops the camera GTA (`camera_client.py`). |
@@ -42,7 +45,7 @@ GTA clients ──ENet──► LocalOnlineServer.exe ──admin API, 127.0.0.1
    - 1,235 traffic-light stops;
    - the zone boxes from `popzone.ipl`.
 3. **Configure GodEye.** Copy `backend/godeye.example.json` to `backend/godeye.json` and set `admin.secretFile` to the server's `admin.secret`.
-4. **Start it.** Run `server\windows\start-godeye.bat`, or `node src/main.ts godeye.json` inside `backend/`.
+4. **Build and start it.** `./build.sh godeye` (Rust's `cargo`), then `server\windows\start-godeye.bat`, or `GodEye.exe --server godeye.json`.
 5. **Open it.** Browse to `http://<server LAN IP>:9999` on any PC or phone on the LAN.
    - Other devices need an inbound TCP 9999 rule in Windows Firewall. That is your decision; see `server/windows/setup-firewall.ps1`.
 6. **Make your account.**
@@ -51,7 +54,7 @@ GTA clients ──ENet──► LocalOnlineServer.exe ──admin API, 127.0.0.1
    - After that, **Log in · Sign up**: anyone can make an account and pick a side (HACKER, DISPATCH or OPERATOR),
      unless the ADMIN closes sign-up.
    - Sign-up works in the browser and in the GodEye.exe window, which is the same page.
-   - A command line works too: `node src/users.ts add <name> <role>` in `backend/`, then restart GodEye.
+   - A command line works too: `GodEye.exe users <users.json> add <name> <role>`, then restart GodEye.
 7. **Make the 3D map** (Phase 11), once and again after a GTA update. Add the paths of your own map packs, and a
    folder of patched ymaps if your game edits some:
    ```
@@ -64,18 +67,18 @@ GTA clients ──ENet──► LocalOnlineServer.exe ──admin API, 127.0.0.1
    node tools/godeye-sat/render.mjs      (run it again until it says "done")
    python tools/godeye-sat/tiles.py
    ```
-   - It sees the 3D map straight down at noon, 1 m a pixel, islands included. Nothing below sea level is drawn,
+   - It sees the 3D map straight down at noon, 0.5 m a pixel, with sun shadows and sky occlusion, islands included. Nothing below sea level is drawn,
      and lakes get their water.
-   - It writes 256 px WebP tiles from 1 to 32 m a pixel into `godeye/data/sat`: about 1,600 tiles, 13 MB, never
+   - It writes 256 px WebP tiles from 0.5 to 32 m a pixel into `godeye/data/sat`: about 5,500 tiles, 69 MB, never
      committed.
    - The 2D map then has a **Satellite** layer, on by default, with the road network as an option on top.
 
-`npm test`, or `node --test "test/*.test.ts"` in `backend/`, runs the unit tests.
+`cargo test` in `server/` runs the unit tests.
 
 ## GodEye.exe: open and close it, on the graphics card you choose
 
-`godeye/launcher` builds `GodEye.exe` (`./build.sh godeye`). Put it wherever you like, e.g. on your desktop.
-- **Opening it** starts the GodEye backend (and the public tunnel, if configured), then opens the GodEye window.
+`godeye/server` builds `GodEye.exe` (`./build.sh godeye`); `GodEye.exe --gpus` lists your cards. Put it wherever you like, e.g. on your desktop.
+- **Opening it** starts GodEye's server (and the public tunnel and the game server, if configured), then opens the GodEye window.
 - **Closing the window** stops what it started. If the backend already runs as a service, it is left alone.
 
 **Settings:** `GodEye.ini` next to the exe, or `%LOCALAPPDATA%\GodEye\GodEye.ini`. Start from
@@ -254,6 +257,10 @@ CCTV cameras live in `cameras.json` next to `LocalOnlineServer.exe`:
   camera, or a mode for the selected player.
 
 ## The web game (Phase 14)
+
+> **2026-12-23:** the functions were redone (helicopter, spikes, EMP, radar jam, crates, map marks, rewind, five more
+> events, two more minigames). The full list is in [docs/godeye.md](../docs/godeye.md), "GodEye 2"; every price, limit and
+> minigame is in `backend/godeye.example.json`. What follows still holds for the original ones.
 
 GodEye users play against the people in GTA, without GTA. All of it is fictional and stays inside GodEye and the game
 server.

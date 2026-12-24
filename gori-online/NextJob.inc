@@ -12,8 +12,9 @@
 // ones who voted Freemode go back to freemode.
 struct NjJob {
     std::string name, desc, type;   // type: a game label (FM_NXT_MIS Mission, FM_NXT_RAC Race, FMMC_RSTAR_STR Stunt Race)
+    std::string photo, txd, tex; int pic = 0;   // its card's photo (JobPhoto.inc): 0 loading, 1 there, -1 none
     int icon = 0, minP = 1, maxP = 4;   // icon: the movie's job type icon (0 mission, 1 deathmatch, 2 race, 3 survival, 19 stunt race, 25 Arena War)
-    bool rockstar = true;               // Rockstar Created, or a community race (GoriOnline\Races)
+    bool rockstar = true; std::string author;               // Rockstar Created, or a community race (GoriOnline\Races)
     Vec3 at{};
     std::string key;                    // which job it is, for the other players' screens ("c,contact,mission", "r,file"...)
     std::function<void()> open;         // its lobby
@@ -73,7 +74,7 @@ static NjJob NjRaceJob(int idx) {
     NjJob j;
     j.name = r.name;
     bool stunt = r.type == "Stunt Race";
-    j.rockstar = !r.type.empty();
+    j.rockstar = !r.type.empty(); j.author = r.author;
     j.type = stunt ? "FMMC_RSTAR_STR" : "FM_NXT_RAC"; j.icon = stunt ? 19 : 2; j.minP = 1; j.maxP = 8;
     j.desc = r.desc.empty() ? std::string(r.laps ? "A circuit race." : "A point-to-point race.") : r.desc;
     j.at = r.trigger.x != 0.f ? r.trigger : (r.grid.empty() ? Vec3{} : r.grid[0].first);
@@ -82,21 +83,21 @@ static NjJob NjRaceJob(int idx) {
     return j;
 }
 static NjJob NjSurvivalJob(int loc) {
-    NjJob j;
-    j.name = std::string("Survival: ") + SV_LOCS[loc].name;
+    NjJob j; if (JobMap *m = loc >= JOB_TEST_ID ? JobMapOf(loc, true) : nullptr) { j.rockstar = false; j.author = m->author; }
+    j.name = std::string("Survival: ") + SvAt(loc).name;
     j.type = "FM_NXT_SUR"; j.icon = 3; j.minP = 1; j.maxP = 4;
     j.desc = "Ten waves of enemies, each harder than the last.";
-    j.at = V3(SV_LOCS[loc].x, SV_LOCS[loc].y, SV_LOCS[loc].z);
+    j.at = V3(SvAt(loc).x, SvAt(loc).y, SvAt(loc).z);
     j.key = "s," + std::to_string(loc);
     j.open = [loc] { OpenSvCorona(loc); };
     return j;
 }
 static NjJob NjDmJob(int arena) {
-    NjJob j;
-    j.name = std::string("Deathmatch: ") + DM_ARENAS[arena].name;
+    NjJob j; if (JobMap *m = arena >= JOB_TEST_ID ? JobMapOf(arena, true) : nullptr) { j.rockstar = false; j.author = m->author; }
+    j.name = std::string("Deathmatch: ") + DmAt(arena).name;
     j.type = "FM_NXT_DM"; j.icon = 1; j.minP = 2; j.maxP = 8;
     j.desc = "Every player for themselves. Most kills wins; paid by position.";
-    j.at = V3(DM_ARENAS[arena].x, DM_ARENAS[arena].y, DM_ARENAS[arena].z);
+    j.at = V3(DmAt(arena).x, DmAt(arena).y, DmAt(arena).z);
     j.key = "d," + std::to_string(arena);
     j.open = [arena] { OpenDmCorona(arena); };
     return j;
@@ -126,8 +127,8 @@ static bool NjFromKey(const std::string &key, NjJob &out) {   // a job the host 
         for (int i = 0; i < (int)g_raceList.size(); ++i) if (g_raceList[i].file == file) { out = NjRaceJob(i); return true; }
         return false;   // a race this game doesn't have
     }
-    if (f[0] == "s" && a >= 0 && a < NSV_LOCS) { out = NjSurvivalJob(a); return true; }
-    if (f[0] == "d" && a >= 0 && a < NDM_ARENAS) { out = NjDmJob(a); return true; }
+    if (f[0] == "s" && SvOk(a)) { out = NjSurvivalJob(a); return true; }
+    if (f[0] == "d" && DmOk(a)) { out = NjDmJob(a); return true; }
     if (f[0] == "a" && a >= 0 && a < AWM_COUNT) { out = NjArenaJob(a); return true; }
     return false;
 }
@@ -137,7 +138,7 @@ static void NjDetails() {   // the job under the cursor, at the side
     if (g_nj.sel > 5 || g_nj.sel >= (int)g_nj.jobs.size()) return;
     const NjJob &j = g_nj.jobs[g_nj.sel];
     NjBegin("SET_DETAILS_ITEM"); NjInt(0); NjInt(0); NjInt(0); NjInt(1); NjInt(0); NjInt(1); NjLabel("FM_NXT_RAT"); NjLabel("FM_NXT_NOT"); NjEnd();
-    NjBegin("SET_DETAILS_ITEM"); NjInt(1); NjInt(0); NjInt(0); NjInt(3); NjInt(0); NjInt(1); NjLabel("FM_NXT_CRE"); if (j.rockstar) NjLabel("HUD_THUM_ROCK"); else NjRaw("Community"); NjLabel(""); NjBool(false); NjEnd();
+    NjBegin("SET_DETAILS_ITEM"); NjInt(1); NjInt(0); NjInt(0); NjInt(3); NjInt(0); NjInt(1); NjLabel("FM_NXT_CRE"); if (j.rockstar) NjLabel("HUD_THUM_ROCK"); else NjRaw(j.author.empty() ? "Community" : j.author); NjLabel(""); NjBool(false); NjEnd();
     NjBegin("SET_DETAILS_ITEM"); NjInt(2); NjInt(0); NjInt(0); NjInt(0); NjInt(0); NjInt(1); NjLabel("FM_NXT_PLY"); NjLabelInt("LBD_NUM", j.minP, j.maxP); NjEnd();
     NjBegin("SET_DETAILS_ITEM"); NjInt(3); NjInt(0); NjInt(0); NjInt(2); NjInt(0); NjInt(1); NjLabel("FM_NXT_TYP"); NjLabel(j.type.c_str()); NjInt(j.icon); NjInt(9); NjBool(false); NjEnd();
     const char *zone = N<const char *>(N_GET_NAME_OF_ZONE, j.at.x, j.at.y, j.at.z);
@@ -160,6 +161,13 @@ static int NjVotesFor(int slot) {
     return n;
 }
 static int NjVoted() { int n = g_nj.vote >= 0 ? 1 : 0; for (auto &[id, v] : g_nj.others) if (v.vote >= 0) ++n; return n; }
+static void NjPhotos() {   // the cards' photos as they load
+    for (NjJob &j : g_nj.jobs) {
+        if (j.photo.empty()) { CoronaDef d; j.photo = !j.key.empty() && j.key[0] == 'r' ? JobPhotoIdOf(j.key, j.name) : CoronaFromKey(j.key, d) ? JobPhotoIdOf(j.key, d.title) : JobPhotoIdOf("", j.name); }
+        int was = j.pic; j.pic = JobPhoto(j.photo, j.txd, j.tex);
+        if (j.pic == 1 && was != 1) g_nj.built = false;
+    }
+}
 static void NjBuild() {
     if (!g_nj.mv || !NB(N<int>(N_HAS_SCALEFORM_MOVIE_LOADED, g_nj.mv))) return;
     NjBegin("SET_TITLE"); NjLabel("FM_NXT_J_TIT"); NjLabelInt("FM_NXT_VCNT", NjVoted(), 1 + (int)g_nj.others.size()); NjEnd();
@@ -168,7 +176,7 @@ static void NjBuild() {
         NjInt(i);
         if (i < (int)g_nj.jobs.size()) {   // a job without its photo: Online's "no texture" layout
             const NjJob &j = g_nj.jobs[i];
-            NjRaw(j.name); NjTex(""); NjTex(""); NjInt(1); NjInt(0); NjInt(j.icon); NjBool(false); NjFloat(0.f); NjFloat(0.f); NjBool(false); NjInt(1); NjInt(0);
+            NjRaw(j.name); NjTex(j.txd.c_str()); NjTex(j.tex.c_str()); NjInt(1); NjInt(0); NjInt(j.icon); NjBool(false); NjFloat(0.f); NjFloat(0.f); NjBool(false); NjInt(1); NjInt(0);
         } else {   // an empty slot
             NjRaw(" "); NjTex(""); NjTex(""); NjInt(1); NjInt(0); NjInt(-1); NjBool(false); NjFloat(0.f); NjFloat(0.f); NjBool(false); NjInt(1); NjInt(0);
         }
@@ -285,6 +293,7 @@ static void NextJobTick() {
     // a member whose host never decides: freemode, a while after the time is up
     if (!g_nj.host && Now() > g_nj.until + 15000) { NjClose(8, ""); return; }
     if (!NB(N<int>(N_HAS_SCALEFORM_MOVIE_LOADED, g_nj.mv))) { if (g_nj.host && Now() > g_nj.until) NjDecide(); return; }
+    NjPhotos();
     if (!g_nj.built) NjBuild();
     N(N_HIDE_HUD_AND_RADAR_THIS_FRAME);
     for (int c = 0; c < 360; ++c) if (c != 249 && c != 245 && c != 1 && c != 2) N(N_DISABLE_CONTROL_ACTION, 0, c, 1);

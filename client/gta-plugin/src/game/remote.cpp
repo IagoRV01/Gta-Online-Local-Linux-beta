@@ -1,5 +1,7 @@
 #include "game/remote.h"
+#include "game/creations.h"
 #include <windows.h>
+#include <algorithm>
 #include <cmath>
 #include <map>
 #include <string>
@@ -45,6 +47,8 @@ struct Player {
     bool tagShown = false;
     int tagWanted = -1;
     int lastTaskMs = 0;
+    unsigned long long busyUntil = 0;   // Busy()
+    uint8_t act = 0; int actMs = 0, meleeMs = 0, phoneMs = 0; bool stealth = false;   // v18
     int roomCheckMs = 0;          // RoomFix: the last look at its interior
     uint8_t lastMove = 255;
     bool wasStale = false;
@@ -71,6 +75,8 @@ struct Player {
     uint32_t session = 0;
     unsigned long long highlightUntil = 0;
     bool shownHighlight = false;
+    int icon = 1, riders = 0; bool height = false, hiddenBlip = false;   // its map icon, as Online's (freemode.ysc func_17729)
+    uint8_t hp = 100; int tagHealth = -1, barUntil = 0; bool tagBar = false, tagPassive = false, tagDriver = false;
 };
 
 std::map<uint16_t, Player> g_players;
@@ -120,7 +126,7 @@ void OnMessage(MsgType type, wire::Reader &r) {
             p.netId = m.netId;
             p.name = m.name;
             LOGI("remote", m.name.c_str(), "joined (netId %u)", m.netId);
-            gta::Notify("~b~" + m.name + "~s~ joined Local Online.");
+            gta::NotifyPlayers("TICK_JOIN", "~a~ joined.", m.name);
             break;
         }
         case MsgType::PlayerLeft: {
@@ -129,7 +135,7 @@ void OnMessage(MsgType type, wire::Reader &r) {
             auto it = g_players.find(m.netId);
             if (it == g_players.end()) return;
             LOGI("remote", it->second.name.c_str(), "left (netId %u)", m.netId);
-            gta::Notify("~b~" + it->second.name + "~s~ left.");
+            gta::NotifyPlayers("TICK_LEFT", "~a~ left.", it->second.name);
             DeletePuppet(it->second);
             g_players.erase(it);
             break;
@@ -182,6 +188,7 @@ void OnMessage(MsgType type, wire::Reader &r) {
                 smp.flags = s.flags;
                 p.aim = s.aim;
                 p.wanted = s.wanted;
+                p.hp = s.health;
                 if (s.weapon != p.weapon && gta::Exists(p.ped)) {
                     uint32_t unarmed = gta::Joaat("WEAPON_UNARMED");
                     if (s.weapon && s.weapon != unarmed) {
@@ -255,6 +262,9 @@ void OnMessage(MsgType type, wire::Reader &r) {
             if (Get(r, m)) jobs::OnStandings(m);
             break;
         }
+        case MsgType::CreationList: { CreationListMsg m; if (Get(r, m)) creations::OnList(m); break; }       // the Creator's jobs
+        case MsgType::CreationData: { CreationDataMsg m; if (Get(r, m)) creations::OnData(m); break; }
+        case MsgType::CreationResult: { CreationResultMsg m; if (Get(r, m)) creations::OnResult(m); break; }
         case MsgType::PlayerMessageRelay: {   // v14: for Gori Online (the apartment buzzer...)
             PlayerMessageRelayMsg m;
             if (Get(r, m)) jobs::OnPlayerMessage(m);
@@ -309,7 +319,7 @@ void OnMessage(MsgType type, wire::Reader &r) {
     }
 }
 
-void Spawn(Player &p, const interp::Sample &s) {
+void Spawn(Player &p, uint16_t netId, const interp::Sample &s) {
     character::Character look = p.hasLook ? p.look : character::MakeDefault(false);
     uint32_t model = character::ModelHash(look);
     if (!gta::LoadModel(model)) return;
@@ -337,15 +347,20 @@ void Spawn(Player &p, const interp::Sample &s) {
     N(N_SET_BLIP_COLOUR, p.blip, 0);              // other players are white with a heading arrow, like Online
     N(N_SHOW_HEADING_INDICATOR_ON_BLIP, p.blip, 1);
     N(N_SET_BLIP_CATEGORY, p.blip, 7);            // "Other Players" in the map legend
-    N(N_SET_BLIP_SCALE, p.blip, 0.85f);
+    N(N_SET_BLIP_SCALE, p.blip, 0.8f);
+    p.icon = 1; p.riders = 0; p.height = p.hiddenBlip = false; p.shownWanted = 0;
     N(N_BEGIN_TEXT_COMMAND_SET_BLIP_NAME, "STRING");
     N(N_ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME, (p.name.empty() ? std::string("Player") : p.name).c_str());
     N(N_END_TEXT_COMMAND_SET_BLIP_NAME, p.blip);
     p.tag = N<int>(N_CREATE_FAKE_MP_GAMER_TAG, p.ped, (p.name.empty() ? std::string("Player") : p.name).c_str(), 0, 0, "", 0);
     if (p.tag >= 0) {
         N(N_SET_MP_GAMER_TAG_VISIBILITY, p.tag, 0, 1, 0);    // MP_TAG_GAMER_NAME
-        N(N_SET_MP_GAMER_TAG_COLOUR, p.tag, 0, 0);           // HUD_COLOUR_PURE_WHITE
+        N(N_SET_MP_GAMER_TAG_COLOUR, p.tag, 0, OrgHud(netId));   // HUD_COLOUR_PURE_WHITE, or its organisation's
         N(N_SET_MP_GAMER_TAG_ALPHA, p.tag, 0, 255);
+        N(N_SET_MP_GAMER_TAGS_SHOULD_USE_POINTS_HEALTH, p.tag, 1);   // the bar: the player's own health, not the puppet's
+        N(N_SET_MP_GAMER_TAG_HEALTH_BAR_COLOUR, p.tag, 0);
+        N(N_SET_MP_GAMER_TAG_ALPHA, p.tag, 2, 255);
+        p.tagHealth = -1; p.tagBar = p.tagPassive = p.tagDriver = false;
         p.tagShown = true;
     }
     LOGI("remote", p.name.c_str(), "puppet spawned (ped %d) at %.1f %.1f %.1f", p.ped, s.pos.x, s.pos.y, s.pos.z);
@@ -357,6 +372,72 @@ float MoveSpeed(uint8_t move) {
         case Move::Run: return 2.0f;
         case Move::Sprint: return 3.0f;
         default: return 0.f;
+    }
+}
+
+// v18 what the player is doing besides walking and aiming. True while it holds the body.
+bool Acts(Player &p, const interp::Result &r, float err, int now) {
+    const interp::Sample &s = r.s;
+    uint8_t act = ActOf(s.flags);
+    bool left = (s.flags & kFlagActLeft) != 0, crouch = (s.flags & kFlagCrouch) != 0;
+    if (crouch != p.stealth) { N(N_SET_PED_STEALTH_MOVEMENT, p.ped, crouch ? 1 : 0, "DEFAULT_ACTION"); p.stealth = crouch; }
+    if (act != p.act && (p.act == kActCover || p.act == kActLadder || p.act == kActMelee || p.act == kActParachute)) {
+        if (act != kActMelee || now - p.meleeMs > 850) N(N_CLEAR_PED_TASKS, p.ped);
+        p.lastTaskMs = 0; p.lastMove = 255; p.act = 0;
+    }
+    auto place = [&]() { N(N_SET_ENTITY_COORDS_NO_OFFSET, p.ped, s.pos.x, s.pos.y, s.pos.z, 0, 0, 0); };
+    bool first = act != p.act;
+    switch (act) {
+        case kActCover:
+            if (first || (now - p.actMs > 4000 && !NB(N<int>(N_IS_PED_IN_COVER, p.ped, 0)))) {
+                if (err > 1.2f) place();
+                N(N_TASK_PUT_PED_DIRECTLY_INTO_COVER, p.ped, s.pos.x, s.pos.y, s.pos.z, -1, 0, 0.f, 1, left ? 1 : 0, 0, 0);
+                p.act = act; p.actMs = now;
+            } else if (err > 1.5f) p.act = 0;   // slid along: again at the new spot
+            return true;
+        case kActLadder:
+            if (first || (now - p.actMs > 1500 && !NB(N<int>(N_GET_IS_TASK_ACTIVE, p.ped, 1)))) {
+                if (first) place();
+                gta::SetHeading(p.ped, s.heading);
+                N(N_TASK_CLIMB_LADDER, p.ped, left ? 0 : 1);
+                p.act = act; p.actMs = now;
+            } else if (err > 1.5f) place();
+            return true;
+        case kActClimb:
+            if (first) { N(N_TASK_CLIMB, p.ped, 0); p.act = act; p.actMs = now; }
+            return now - p.actMs < 1500;
+        case kActJump:
+            if (first) { N(N_TASK_JUMP, p.ped, 0, 0, 0); p.act = act; p.actMs = now; }
+            return now - p.actMs < 900;
+        case kActMelee: {
+            static const char *dict = "melee@unarmed@streamed_core", *blows[] = {"heavy_punch_a", "heavy_punch_b", "heavy_punch_c", "kick_close_a"};
+            if (!NB(N<int>(N_HAS_ANIM_DICT_LOADED, dict))) { N(N_REQUEST_ANIM_DICT, dict); return false; }
+            if (now - p.meleeMs > 850) {
+                if (err > 0.5f) place();
+                gta::SetHeading(p.ped, s.heading);
+                N(N_TASK_PLAY_ANIM, p.ped, dict, blows[(now / 850) % 4], 8.f, -4.f, 900, 0, 0.f, 0, 0, 0);
+                p.meleeMs = now;
+            }
+            p.act = act; p.actMs = now;
+            return true;
+        }
+        case kActParachute:
+            if (first) { N(N_GIVE_WEAPON_TO_PED, p.ped, gta::Joaat("GADGET_PARACHUTE"), 1, 0, 0); N(N_TASK_PARACHUTE, p.ped, 0, 1); p.act = act; p.actMs = now; }
+            if (err > 3.f) place();
+            else { gta::Vec3 c = gta::Pos(p.ped); N(N_SET_ENTITY_VELOCITY, p.ped, s.vel.x + (s.pos.x - c.x) * 2.f, s.vel.y + (s.pos.y - c.y) * 2.f, s.vel.z + (s.pos.z - c.z) * 2.f); }
+            return true;
+        case kActReload:
+            if (first && MoveSpeed(s.move) <= 0.f) { N(N_TASK_RELOAD_WEAPON, p.ped, 1); p.lastTaskMs = now; p.lastMove = 0; }
+            p.act = act;
+            return MoveSpeed(s.move) <= 0.f;
+        case kActPhone:
+            if (now - p.phoneMs > 9000) { N(N_TASK_USE_MOBILE_PHONE_TIMED, p.ped, 10000); p.phoneMs = now; }
+            p.act = act;
+            return false;
+        default:
+            if (p.phoneMs) { if (now - p.phoneMs < 10000) N(N_TASK_USE_MOBILE_PHONE, p.ped, 0, 0); p.phoneMs = 0; }
+            p.act = 0;
+            return false;
     }
 }
 
@@ -373,6 +454,7 @@ void Drive(Player &p, const interp::Result &r) {
         return;
     }
     float speed = MoveSpeed(s.move);
+    if (Acts(p, r, err, now)) return;
     if (s.flags & (kFlagAiming | kFlagShooting)) {   // aim where the owner aims (walking or standing)
         if (now - p.lastTaskMs >= 250) {
             if (speed > 0.f && !r.stale)
@@ -531,6 +613,7 @@ void VehicleFrame(Player &p, const interp::Result &r) {
     }
     p.vehIdleSince = 0;
     p.leavingSince = 0;
+    if (veh && GetTickCount64() < p.busyUntil && NB(N<int>(N_IS_PED_GETTING_INTO_A_VEHICLE, p.ped))) return;   // still getting in by itself
     if (veh && !NB(N<int>(N_IS_PED_IN_VEHICLE, p.ped, veh, 0))) {
         N(N_SET_PED_INTO_VEHICLE, p.ped, veh, (int)vb.seat);
         LOGI("remote", p.name.c_str(), "in vehicle %d seat %d", veh, (int)vb.seat);
@@ -613,27 +696,98 @@ bool PuppetCombat(Player &p, const interp::Result &r) {
     return false;
 }
 
-void WantedBlip(Player &p) {
+// Organisations (Gori): the HUD colour of each player's gang, a ghosted one off the map. Key 0: ourselves.
+struct Org { int hud = 0, tag = 0; bool ghost = false; std::string name; };
+std::map<uint16_t, Org> g_orgs;
+int PlayerColour(const Player &p, uint16_t id) {        // a blip colour: red while wanted, the organisation's, white otherwise
+    if (p.wanted) return 1;
+    auto it = g_orgs.find(id);
+    if (it == g_orgs.end() || !it->second.hud) return 0;
+    int r = 255, g = 255, b = 255, a = 255;
+    N(N_GET_HUD_COLOUR, it->second.hud, &r, &g, &b, &a);
+    return (int)(((uint32_t)(r & 255) << 24) | ((uint32_t)(g & 255) << 16) | ((uint32_t)(b & 255) << 8) | 255u);   // 0xRRGGBBAA
+}
+void WantedBlip(Player &p, uint16_t id) {
     bool hl = p.highlightUntil > GetTickCount64();
     if (p.blip && hl != p.shownHighlight) {   // Highlight Player: a flashing, bigger, blue blip
         p.shownHighlight = hl;
-        N(N_SET_BLIP_SCALE, p.blip, hl ? 1.3f : 1.0f);
+        N(N_SET_BLIP_SCALE, p.blip, hl ? 1.2f : 0.8f);
         N(N_SET_BLIP_FLASHES, p.blip, hl ? 1 : 0);
-        N(N_SET_BLIP_COLOUR, p.blip, hl ? 3 : p.wanted ? 1 : 0);
+        N(N_SET_BLIP_COLOUR, p.blip, hl ? 3 : PlayerColour(p, id));
         if (!hl) p.shownWanted = 255;
     }
     if (hl) return;
     if (!p.blip || p.wanted == p.shownWanted) return;
-    N(N_SET_BLIP_COLOUR, p.blip, p.wanted ? 1 : 0);   // red while wanted, white otherwise
+    N(N_SET_BLIP_COLOUR, p.blip, PlayerColour(p, id));
     N(N_SET_BLIP_FLASHES, p.blip, p.wanted ? 1 : 0);
     p.shownWanted = p.wanted;
 }
 
+// Online's icon for a player on the map: on foot (or in a plain car) the dot with its heading, dead a skull, in Passive Mode
+// its own, in a tank / jet / plane / helicopter / boat / quad / gun car that vehicle, turned as it is, with how many are in it
+int IconOf(const Player &p, const interp::Sample &s) {
+    if (s.flags & kFlagDead) return 274;                 // BLIP_DEAD
+    if (p.infoFlags & kInfoPassive) return 163;          // BLIP_PASSIVE
+    if (!(s.flags & kFlagInVehicle) || !p.vehModel) return 1;
+    static const std::map<uint32_t, int> own = [] {
+        std::map<uint32_t, int> m;
+        for (const char *n : {"rhino", "khanjali", "minitank"}) m[gta::Joaat(n)] = 421;
+        for (const char *n : {"lazer", "hydra", "besra", "strikeforce", "molotok", "pyro", "nokota", "starling", "rogue", "raiju", "streamer216"}) m[gta::Joaat(n)] = 424;
+        for (const char *n : {"insurgent", "insurgent3", "technical", "technical2", "technical3", "limo2", "halftrack", "dune3", "caracara", "menacer", "barrage"}) m[gta::Joaat(n)] = 426;
+        for (const char *n : {"blazer", "blazer2", "blazer3", "blazer4", "verus"}) m[gta::Joaat(n)] = 512;
+        return m;
+    }();
+    auto it = own.find(p.vehModel);
+    if (it != own.end()) return it->second;
+    switch (N<int>(N_GET_VEHICLE_CLASS_FROM_NAME, p.vehModel)) { case 14: return 427; case 15: return 422; case 16: return 423; default: return 1; }
+}
+void MapIcon(Player &p, uint16_t id, const interp::Sample &s) {
+    if (!p.blip) return;
+    int icon = IconOf(p, s);
+    if (icon != p.icon) {
+        p.icon = icon;
+        N(N_SET_BLIP_SPRITE, p.blip, icon);   // resets colour, name and scale
+        N(N_SET_BLIP_COLOUR, p.blip, icon == 274 ? 0 : PlayerColour(p, id));
+        N(N_SHOW_HEADING_INDICATOR_ON_BLIP, p.blip, icon == 1 ? 1 : 0);
+        N(N_SET_BLIP_CATEGORY, p.blip, 7);
+        N(N_SET_BLIP_SCALE, p.blip, 0.8f);
+        N(N_BEGIN_TEXT_COMMAND_SET_BLIP_NAME, "STRING");
+        N(N_ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME, (p.name.empty() ? std::string("Player") : p.name).c_str());
+        N(N_END_TEXT_COMMAND_SET_BLIP_NAME, p.blip);
+        p.riders = 0; p.height = false;
+    }
+    if (icon >= 421 && icon <= 512) N(N_SET_BLIP_ROTATION_WITH_FLOAT, p.blip, gta::Heading(gta::Exists(p.veh) ? p.veh : p.ped));
+    // who rides along: one icon for the vehicle, the driver's, with the number of people in it; none for your own vehicle
+    bool riding = (s.flags & kFlagInVehicle) && !(s.flags & kFlagDead);
+    uint16_t driver = riding ? p.lastVeh.driverNetId : 0;
+    int me = gta::PlayerPed(), mine = gta::InVehicle(me) ? N<int>(N_GET_VEHICLE_PED_IS_IN, me, 0) : 0;
+    int in = 0;
+    if (driver == p.netId) { in = 1; for (auto &kv : g_players) if (kv.first != p.netId && kv.second.lastVeh.driverNetId == p.netId && gta::Exists(kv.second.ped) && gta::InVehicle(kv.second.ped)) ++in; }
+    int riders = in > 1 ? in : 0;
+    if (riders != p.riders) { if (riders) N(N_SHOW_NUMBER_ON_BLIP, p.blip, riders); else N(N_HIDE_NUMBER_ON_BLIP, p.blip); p.riders = riders; }
+    bool hide = riding && ((driver && driver != p.netId && g_players.count(driver)) || (mine && mine == N<int>(N_GET_VEHICLE_PED_IS_IN, p.ped, 0)));
+    auto org = g_orgs.find(id);
+    if (org != g_orgs.end() && org->second.ghost) hide = true;   // Ghost Organization
+    if (hide != p.hiddenBlip) { N(N_SET_BLIP_DISPLAY, p.blip, hide ? 0 : 2); p.hiddenBlip = hide; }
+    bool height = NB(N<int>(N_IS_PED_IN_ANY_HELI, me)) || NB(N<int>(N_IS_PED_IN_ANY_PLANE, me));   // flying: above or below you
+    if (height != p.height) { N(N_SHOW_HEIGHT_ON_BLIP, p.blip, height ? 1 : 0); p.height = height; }
+    // the tag's bar and icons
+    if (p.tag < 0 || !NB(N<int>(N_IS_MP_GAMER_TAG_ACTIVE, p.tag))) return;
+    int now = gta::GameTimeMs(), hp = std::clamp((int)p.hp, 0, 100);
+    if (hp != p.tagHealth) { if (p.tagHealth >= 0 && hp < p.tagHealth) p.barUntil = now + 5000; p.tagHealth = hp; N(N_SET_MP_GAMER_TAGS_POINT_HEALTH, p.tag, hp, 100); }
+    if (NB(N<int>(N_IS_PLAYER_FREE_AIMING_AT_ENTITY, gta::PlayerId(), p.ped))) p.barUntil = std::max(p.barUntil, now + 1500);
+    auto part = [&](int n, bool on, bool &was) { if (on != was) { N(N_SET_MP_GAMER_TAG_VISIBILITY, p.tag, n, on ? 1 : 0, 0); if (on) N(N_SET_MP_GAMER_TAG_ALPHA, p.tag, n, n == 2 ? 255 : 190); was = on; } };
+    part(2, p.tagShown && now < p.barUntil && !(s.flags & kFlagDead), p.tagBar);
+    part(6, p.tagShown && (p.infoFlags & kInfoPassive), p.tagPassive);
+    part(8, p.tagShown && riders > 1, p.tagDriver);
+}
+
+static bool g_nameTags = true;   // off under a full-screen page (the internet, the computers): the game draws its tags over everything
 void NameTag(Player &p) {
     gta::Vec3 me = gta::Pos(gta::PlayerPed()), at = gta::Pos(p.ped);
     float d = std::sqrt((me.x - at.x) * (me.x - at.x) + (me.y - at.y) * (me.y - at.y) + (me.z - at.z) * (me.z - at.z));
     if (p.tag >= 0 && NB(N<int>(N_IS_MP_GAMER_TAG_ACTIVE, p.tag))) {   // the game's own Online tag
-        bool show = d < 100.f;
+        bool show = d < 100.f && g_nameTags;
         if (show != p.tagShown) { N(N_SET_MP_GAMER_TAG_VISIBILITY, p.tag, 0, show ? 1 : 0, 0); p.tagShown = show; }
         if (p.wanted != p.tagWanted) {
             N(N_SET_MP_GAMER_TAG_WANTED_LEVEL, p.tag, (int)p.wanted);
@@ -642,6 +796,8 @@ void NameTag(Player &p) {
         }
         return;
     }
+    if (!g_nameTags) return;
+    if (!NB(N<int>(N_HAS_ENTITY_CLEAR_LOS_TO_ENTITY, gta::PlayerPed(), p.ped, 17))) return;   // never through a wall, as the game's own
     if (!N<int>(N_IS_ENTITY_ON_SCREEN, p.ped)) return;
     if (d > 60.f) return;
     float sx = 0, sy = 0;
@@ -669,6 +825,7 @@ int VehOfNetId(uint16_t netId) {
     auto it = g_players.find(netId);
     return it != g_players.end() && gta::Exists(it->second.veh) ? it->second.veh : 0;
 }
+void Busy(uint16_t netId, int ms) { auto it = g_players.find(netId); if (it != g_players.end()) it->second.busyUntil = GetTickCount64() + (unsigned long long)ms; }
 void SeeAllSessions(bool on) { g_allSessions = on; }
 
 int PedOf(const std::string &prefix) {
@@ -683,6 +840,21 @@ std::string NameOf(uint16_t id) {
     return "player " + std::to_string(id);
 }
 
+int LookPed(uint16_t netId, float x, float y, float z) {
+    auto it = g_players.find(netId);
+    if (it == g_players.end() || !it->second.hasLook) return 0;
+    const character::Character &look = it->second.look;
+    uint32_t model = character::ModelHash(look);
+    if (!gta::LoadModel(model)) return 0;
+    int ped = N<int>(N_CREATE_PED, look.female ? 5 : 4, model, x, y, z, 0.f, 0, 0);
+    gta::ReleaseModel(model);
+    if (!ped) return 0;
+    gta::MakeMission(ped);
+    N(N_FREEZE_ENTITY_POSITION, ped, 1); N(N_SET_ENTITY_COLLISION, ped, 0, 0); N(N_SET_ENTITY_INVINCIBLE, ped, 1);
+    N(N_SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, ped, 1);
+    appearance::ApplyLook(ped, look);
+    return ped;
+}
 std::vector<Row> Rows() {
     std::vector<Row> out;
     for (auto &kv : g_players) {
@@ -706,6 +878,16 @@ void Highlight(uint16_t netId, int ms) {
     auto it = g_players.find(netId);
     if (it != g_players.end()) it->second.highlightUntil = GetTickCount64() + (unsigned long long)(ms < 0 ? 0 : ms);
 }
+void SetNameTags(bool on) { g_nameTags = on; }
+void SetOrg(uint16_t netId, int hud, int tag, const char *name) {
+    Org &o = g_orgs[netId];
+    o.hud = hud & 0xFFF; o.ghost = (hud & 0x1000) != 0; o.tag = tag; o.name = name ? name : "";
+    auto it = g_players.find(netId);
+    if (it == g_players.end()) return;
+    it->second.shownWanted = 255;                                   // coloured again on the next frame
+    if (it->second.tag >= 0) N(N_SET_MP_GAMER_TAG_COLOUR, it->second.tag, 0, o.hud);
+}
+int OrgHud(uint16_t netId) { auto it = g_orgs.find(netId); return it == g_orgs.end() ? 0 : it->second.hud; }
 int MyRank() { return g_myRank; }
 int MyFlags() { return g_myFlags; }
 uint32_t MySession() { return g_mySession; }
@@ -797,11 +979,13 @@ void Frame() {
         if (p.buf.Empty()) continue;
         interp::Result r = p.buf.At(renderT);
         if (!r.valid) continue;
-        if (!gta::Exists(p.ped)) { Spawn(p, r.s); continue; }
+        if (!gta::Exists(p.ped)) { Spawn(p, kv.first, r.s); continue; }
         if (GetTickCount64() < g_holdUntil) continue;   // in a cutscene (Gori's heist scenes): the scene moves it
         if (p.lookDirty) { appearance::ApplyLook(p.ped, p.look); p.lookDirty = false; }
         if (r.stale != p.wasStale) { LOGD("remote", p.name.c_str(), r.stale ? "no data, holding" : "data again"); p.wasStale = r.stale; }
+        MapIcon(p, kv.first, r.s);
         if (PuppetCombat(p, r)) continue;   // dead: no movement
+        if (!(r.s.flags & kFlagInVehicle) && GetTickCount64() < p.busyUntil) continue;   // pulling a driver out of a car
         if (r.s.flags & kFlagInVehicle) VehicleFrame(p, r);
         else if (!LeaveVehicleIfNeeded(p)) Drive(p, r);
         if (!(r.s.flags & kFlagInVehicle)) RoomFix(p);
@@ -809,7 +993,7 @@ void Frame() {
             LOGI("remote", p.name.c_str(), "parked vehicle removed");
             DeleteVehicle(p);
         }
-        WantedBlip(p);
+        WantedBlip(p, kv.first);
         if ((int)(p.wanted > 0) != p.relWanted) {   // v17: wanted, every game's police go for it (population.cpp Groups / CopsOnWanted)
             N(N_SET_PED_RELATIONSHIP_GROUP_HASH, p.ped, gta::Joaat(p.wanted ? "LO_WANTED" : "LO_REMOTE"));
             p.relWanted = p.wanted > 0;

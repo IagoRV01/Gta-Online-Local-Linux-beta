@@ -68,6 +68,7 @@ private:
         uint16_t rank = 0;            // v11: from the client (Gori's RP), shown in the player lists
         uint8_t infoFlags = 0;        // proto::InfoFlags
         uint32_t session = 0;         // the server's: 0 freemode, a running job's id, or a private solo session
+        long long creationAt = 0;   // the last job published (the Creator)
         long long msgWindowAt = 0; int msgsInWindow = 0;   // player messages (v14) rate limit
         int combatWindowMs = 0, shotsInWindow = 0, damageInWindow = 0;
         int kills = 0, deaths = 0;
@@ -93,6 +94,9 @@ private:
     void OnPacket(_ENetPeer *peer, const uint8_t *data, size_t size, uint8_t channel);
     void Send(_ENetPeer *peer, const wire::Writer &w, uint8_t channel, bool reliable);
     void Reject(Client &c, proto::RejectCode code, const std::string &reason);
+    bool HostCommand(const std::string &verb, const std::string &arg, const std::string &rest);   // kick, ban, give, set... (the host app)
+    std::string AccountsJson();
+    std::map<std::string, long long> kickedUntil_;   // account -> when it may come back (ms)
     void BroadcastSnapshot();
     void HandleAuth(Client &c, const proto::AuthMsg &m);
     void HandleProfileRequest(Client &c);
@@ -132,6 +136,10 @@ private:
     void SendRaceStandings(const Job &j);
     void HandleJobOpen(Client &c, const proto::JobOpenMsg &m);
     void HandleJobJoin(Client &c, const proto::JobJoinMsg &m);
+    void HandleCreationPublish(Client &c, const proto::CreationPublishMsg &m);   // the Creator's jobs
+    void HandleCreationDelete(Client &c, const std::string &id);
+    void HandleCreationRequest(Client &c, const std::string &id);
+    void SendCreations(Client *only);   // nullptr = everyone
     void HandlePlayerMessage(Client &c, const proto::PlayerMessageMsg &m);   // v14: relayed within the sender's session
     void HandleJobUpdate(Client &c, const proto::JobUpdateMsg &m);
     void LeaveJobs(uint16_t netId);          // a member leaves / a host's job ends
@@ -175,6 +183,7 @@ private:
     bool AdminApiStart();
     void AdminApiPoll(long long now);
     void AdminApiStop();
+    bool wantStop_ = false;   // the host app asked for an orderly end
     void AdminApiLine(AdminConn &a, const std::string &line);
     void AdminTelemetry(AdminConn &a, bool full);
     std::string PlayerTelemetry(const Client &c) const;

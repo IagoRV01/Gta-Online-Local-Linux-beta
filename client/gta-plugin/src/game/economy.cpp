@@ -67,6 +67,7 @@ void Send(Entry &e) {
 void Init(const std::string &dir, Accounts acc) {
     g_path = dir + "economy_pending.json";
     g_acc = std::move(acc);
+    g_pending.clear();
     json::Value v;
     std::string err;
     if (json::LoadFile(g_path, v, err) && v.type == json::Value::Array) {

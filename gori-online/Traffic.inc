@@ -111,7 +111,7 @@ static void TrafficTick() {
         g_tNextClean = now + 20000;
         for (auto it = g_tSeen.begin(); it != g_tSeen.end();) { if (!Exists(*it)) it = g_tSeen.erase(it); else ++it; }
     }
-    if (now < g_tNextScan || g_mActive) return;
+    if (now < g_tNextScan || g_mActive || IslandNear(Pos(Me()), 500.f)) return;   // Isla Neón has its own traffic (IslandLife.inc)
     g_tNextScan = now + 350;
     int me = Me(); Vec3 mp = Pos(me);
     if (mp.z < -30.f) return;                                  // interiors under the map

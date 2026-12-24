@@ -91,7 +91,7 @@ static void AcidTruckRequest() {
     if (!g_acidTruck) return;
     N(N_SET_ENTITY_AS_MISSION_ENTITY, g_acidTruck, 1, 1);
     N<int>(N_SET_VEHICLE_ON_GROUND_PROPERLY, g_acidTruck, 5.0f);
-    g_acidBlip = AddBlip(g_acidTruck, 840, 0, "Acid Lab");
+    g_acidBlip = OwnVehBlip(g_acidTruck, "Acid Lab");
     Notify("Your ~b~Acid Lab~s~ has been delivered nearby.");
 }
 

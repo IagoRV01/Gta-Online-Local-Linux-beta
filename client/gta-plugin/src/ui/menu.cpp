@@ -79,6 +79,8 @@ bool Menu::Frame() {
     float y = m + 0.018f;   // the top edge of the next block
     if (cm) Spr("interaction_bgd", x, y + hh / 2, kW, hh); else Rect(x, y + hh / 2, kW, hh, {25, 85, 160, 255});
     float hs = title.size() > 20 ? 0.6f : 0.75f;
+    const float room = kW - 0.024f, need = TextWidth(title, hs, 0);   // a long title ("CREATE CHARACTER") shrinks to its header
+    if (need > room) hs *= room / need;
     Text(title, left + 0.012f, y + hh / 2 - hs * 0.037f, hs, kWhite, 1, 0);
     y += hh;
     Rect(x, y + kRow / 2, kW, kRow, {0, 0, 0, 255});

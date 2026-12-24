@@ -1,0 +1,9 @@
+LIBRARY xinput1_4
+EXPORTS
+  XInputGetState=P_GetState @2
+  XInputSetState=P_SetState @3
+  XInputGetCapabilities=P_GetCapabilities @4
+  XInputEnable=P_Enable @5
+  XInputGetBatteryInformation=P_GetBattery @7
+  XInputGetKeystroke=P_GetKeystroke @8
+  P_GetStateEx @100 NONAME

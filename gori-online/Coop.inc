@@ -124,12 +124,13 @@ static void CoopTick() {
     int rev = LO().jobRevision();
     if (rev != g_coopRev || Now() > g_coopNext) { g_coopRev = rev; g_coopNext = Now() + 2000; CoopRefresh(); }   // + a slow poll for player names
     if (g_coop.id && g_coop.kind >= 1 && g_coop.status == COOP_LOBBY && !g_coop.hosting && g_coop.host != "you" && !g_menuOpen && !CoronaActive())
-        Text("In ~b~" + g_coop.host + (g_coop.kind == 2 ? "~s~'s deathmatch lobby" : g_coop.kind == 3 ? "~s~'s survival lobby" : g_coop.kind == 4 ? "~s~'s Arena War lobby" : "~s~'s race lobby") + ": waiting for the start.", 0.5f, 0.905f, 0.45f, 4, 255, 255, 255, 255, 0, 1.0f, true);
+        Spinner("Waiting for " + g_coop.host + " to start");
     if (!g_coop.id || g_coop.kind >= 1 || g_coop.hosting || g_coop.host == "you" || g_coop.status > COOP_RUNNING || g_mActive || g_menuOpen || CoronaActive()) return;
     // objective text like the host's (Online shows the same objective to the whole crew)
-    std::string t = g_coop.status == COOP_LOBBY ? "Wait for ~b~" + g_coop.host + "~s~ to start the job."
-                  : !g_coop.text.empty() ? g_coop.text : "Help ~b~" + g_coop.host + "~s~.";
-    Text(t, 0.5f, 0.905f, 0.45f, 4, 255, 255, 255, 255, 0, 1.0f, true);
+    if (g_coop.status == COOP_LOBBY) { Spinner("Waiting for " + g_coop.host + " to start"); return; }
+    std::string t = !g_coop.text.empty() ? g_coop.text : "Help ~b~" + g_coop.host + "~s~.";
+    static int said = 0;   // the game's own objective line
+    if (Now() - said > 900) { said = Now(); Subtitle(t, 1200); }
     if (g_coopBlip) {
         Vec3 o = g_coop.obj;
         if (Dist(Pos(Me()), o) < 60.f) Marker(o, 240, 200, 80);

@@ -1,0 +1,24 @@
+[package]
+name = "gta-link"
+version = "0.1.0"
+edition = "2021"
+description = "GTA Local Online over the internet: an encrypted direct link between a host's server and its friends, by invite code"
+
+[lib]
+name = "gta_link"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "gta-link"
+path = "src/main.rs"
+
+[dependencies]
+iroh = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync"] }
+bytes = "1"
+getrandom = "0.4"
+
+[profile.release]
+opt-level = 3
+codegen-units = 8
+strip = true

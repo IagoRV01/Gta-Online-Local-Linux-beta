@@ -80,6 +80,9 @@ public:
             LOGI("database", "-", "opened %s (schema v%lld)", path.c_str(), v);
             if (v != 2) { err = "unsupported schema version " + std::to_string(v); return false; }
         }
+        // the Creator's jobs (2026-12-22): a new table beside the others, nothing else changes
+        Exec("CREATE TABLE IF NOT EXISTS creations (id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, author TEXT NOT NULL, author_uuid TEXT NOT NULL, "
+             "rev INTEGER NOT NULL, data TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);");
         return true;
     }
 
@@ -94,6 +97,44 @@ public:
         Stmt q(db_, "INSERT INTO players(uuid, name, token_hash, role, created_at) VALUES(?1, ?2, ?3, ?4, ?5)");
         q.Bind(1, p.uuid).Bind(2, p.name).Bind(3, p.tokenHash).Bind(4, p.role.empty() ? std::string("player") : p.role).Bind(5, NowIsoUtc());
         return q.Step() == SQLITE_DONE;
+    }
+
+    std::vector<AccountRow> ListAccounts() override {
+        std::vector<AccountRow> out;
+        Stmt q(db_, "SELECT p.uuid, p.name, p.role, p.created_at, COALESCE(p.last_seen_at, ''), p.banned, COALESCE(c.uuid, ''), COALESCE(c.name, ''), COALESCE(c.model, ''), COALESCE(c.appearance, ''), "
+                    "COALESCE(c.money, 0), COALESCE(c.bank, 0), CAST(COALESCE(c.pos_x, 0) AS TEXT), CAST(COALESCE(c.pos_y, 0) AS TEXT), "
+                    "(SELECT COUNT(*) FROM vehicles v WHERE v.owner_uuid = c.uuid), (SELECT COUNT(*) FROM sessions s WHERE s.player_uuid = p.uuid) "
+                    "FROM players p LEFT JOIN characters c ON c.uuid = (SELECT uuid FROM characters WHERE player_uuid = p.uuid ORDER BY updated_at DESC LIMIT 1) ORDER BY p.last_seen_at DESC LIMIT 500");
+        while (q.Step() == SQLITE_ROW) {
+            AccountRow a;
+            a.uuid = q.Text(0); a.name = q.Text(1); a.role = q.Text(2); a.createdAt = q.Text(3); a.lastSeenAt = q.Text(4); a.banned = q.Int(5) != 0;
+            a.characterUuid = q.Text(6); a.characterName = q.Text(7); a.model = q.Text(8); a.profile = q.Text(9); a.money = q.Int(10); a.bank = q.Int(11);
+            a.x = std::atof(q.Text(12).c_str()); a.y = std::atof(q.Text(13).c_str()); a.vehicles = (int)q.Int(14); a.visits = (int)q.Int(15);
+            out.push_back(std::move(a));
+        }
+        return out;
+    }
+    bool SetBanned(const std::string &uuid, bool banned) override {
+        Stmt q(db_, "UPDATE players SET banned = ?1 WHERE uuid = ?2");
+        q.Bind(1, (long long)(banned ? 1 : 0)).Bind(2, uuid);
+        return q.Step() == SQLITE_DONE && sqlite3_changes(db_) == 1;
+    }
+    bool ClearToken(const std::string &uuid) override {
+        Stmt q(db_, "UPDATE players SET token_hash = '' WHERE uuid = ?1");
+        q.Bind(1, uuid);
+        return q.Step() == SQLITE_DONE && sqlite3_changes(db_) == 1;
+    }
+    bool SetToken(const std::string &uuid, const std::string &hash) override {
+        Stmt q(db_, "UPDATE players SET token_hash = ?1 WHERE uuid = ?2");
+        q.Bind(1, hash).Bind(2, uuid);
+        return q.Step() == SQLITE_DONE && sqlite3_changes(db_) == 1;
+    }
+    bool Backup(const std::string &file, std::string &err) override {
+        Stmt q(db_, "VACUUM INTO ?1");
+        q.Bind(1, file);
+        if (q.Step() == SQLITE_DONE) return true;
+        err = sqlite3_errmsg(db_);
+        return false;
     }
 
     void TouchPlayer(const std::string &uuid) override {
@@ -191,6 +232,33 @@ public:
         wallet = cw + dWallet;
         bank = cb + dBank;
         return true;
+    }
+
+    std::vector<CreationRow> ListCreations() override {
+        std::vector<CreationRow> out;
+        Stmt q(db_, "SELECT id, kind, title, author, author_uuid, rev FROM creations ORDER BY updated_at DESC LIMIT 400");
+        while (q.Step() == SQLITE_ROW) { CreationRow c; c.id = q.Text(0); c.kind = q.Text(1); c.title = q.Text(2); c.author = q.Text(3); c.authorUuid = q.Text(4); c.rev = (uint32_t)q.Int(5); out.push_back(c); }
+        return out;
+    }
+    std::optional<CreationRow> GetCreation(const std::string &id) override {
+        Stmt q(db_, "SELECT id, kind, title, author, author_uuid, rev, data FROM creations WHERE id = ?1");
+        q.Bind(1, id);
+        if (q.Step() != SQLITE_ROW) return std::nullopt;
+        CreationRow c; c.id = q.Text(0); c.kind = q.Text(1); c.title = q.Text(2); c.author = q.Text(3); c.authorUuid = q.Text(4); c.rev = (uint32_t)q.Int(5); c.data = q.Text(6);
+        return c;
+    }
+    bool PutCreation(CreationRow &c) override {
+        auto old = GetCreation(c.id);
+        c.rev = old ? old->rev + 1 : 1;
+        Stmt q(db_, "INSERT INTO creations (id, kind, title, author, author_uuid, rev, data, created_at, updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?8) "
+                    "ON CONFLICT(id) DO UPDATE SET kind=?2, title=?3, author=?4, rev=?6, data=?7, updated_at=?8");
+        q.Bind(1, c.id).Bind(2, c.kind).Bind(3, c.title).Bind(4, c.author).Bind(5, c.authorUuid).Bind(6, (long long)c.rev).Bind(7, c.data).Bind(8, NowIsoUtc());
+        return q.Step() == SQLITE_DONE;
+    }
+    bool DeleteCreation(const std::string &id) override {
+        Stmt q(db_, "DELETE FROM creations WHERE id = ?1");
+        q.Bind(1, id);
+        return q.Step() == SQLITE_DONE;
     }
 
     std::vector<LedgerRow> GetLedger(const std::string &cu, int limit) override {

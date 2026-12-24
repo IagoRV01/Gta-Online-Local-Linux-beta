@@ -32,7 +32,7 @@ static void FeHead(const char *method, const std::vector<CelArg> &args) {
     N(N_END_SCALEFORM_MOVIE_METHOD);
 }
 // the game's own text for a label, or ours when it is not loaded
-static std::string FeText(const char *label, const char *ours) { std::string t = Label(label); return t.empty() ? ours : t; }
+static std::string FeText(const char *label, const char *ours) { if (!*label) return ours; std::string t = Label(label); return t.empty() ? ours : t; }
 static std::string FePlain(const std::string &s) {   // without ~colour~ tokens: literal texts show them
     std::string o; bool in = false;
     for (char c : s) { if (c == '~') in = !in; else if (!in) o += c; }
@@ -77,6 +77,36 @@ static const char *FE_SKILLS[7] = {"Stamina", "Shooting", "Strength", "Stealth",
 static const char *FE_SKILL_LABELS[7] = {"FACE_STAM", "FACE_SHOOT", "FACE_STR", "FACE_STEALTH", "FACE_FLY", "FACE_DRIV", "FACE_LUNG"};
 static int FeMyPlayersCol(int page) { return page == FEP_SETTINGS ? 3 : page == FEP_LOBBY || page == FEP_RACE ? 1 : 0; }
 
+// The menu's character wakes up and is lit through two natives (SET_PAUSE_MENU_PED_SLEEP_STATE / _LIGHTING) that do nothing
+// unless GTA Online's network is open, so in story mode it always stood asleep in the dark. They only set two bytes of the
+// menu's character (+3 asleep, +2 lit): we set those. Found by the first native's own code, so no address is fixed; when a
+// game version has it otherwise, nothing is written.
+static uint8_t *FeMenuPed() {
+    static uint8_t **global = nullptr; static uint32_t off = 0; static bool looked = false;
+    if (!looked) {
+        looked = true;
+        static const int P[] = {0x48,0x8B,0x05,-1,-1,-1,-1,0x48,0x85,0xC0,0x74,-1,0x48,0x8D,0x88,-1,-1,-1,-1,0xEB,-1,0x33,0xC9,0x48,0x85,0xC9,0x74,-1,0x48,0x85,0xC0,0x74,-1,
+                                0x48,0x8D,0x88,-1,-1,-1,-1,0xEB,-1,0x33,0xC9,0x84,0xDB,0x0F,0x94,0xC0,0x88,0x41,0x03};
+        const int n = (int)(sizeof(P) / sizeof(P[0]));
+        uint8_t *base = (uint8_t *)GetModuleHandleA(nullptr);
+        auto *nt = (IMAGE_NT_HEADERS64 *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+        auto *sec = IMAGE_FIRST_SECTION(nt);
+        for (int k = 0; k < nt->FileHeader.NumberOfSections && !global; ++k) {
+            if (!(sec[k].Characteristics & IMAGE_SCN_MEM_EXECUTE) || sec[k].Misc.VirtualSize < (DWORD)n) continue;
+            uint8_t *a = base + sec[k].VirtualAddress, *e = a + sec[k].Misc.VirtualSize - n;
+            for (; a < e && !global; ++a) {
+                if (!(a = (uint8_t *)memchr(a, 0x48, e - a))) break;
+                int i = 1; while (i < n && (P[i] < 0 || a[i] == P[i])) ++i;
+                if (i == n) { int32_t rel; memcpy(&rel, a + 3, 4); memcpy(&off, a + 15, 4); global = (uint8_t **)(a + 7 + rel); }
+            }
+        }
+        Log("menu character: %s", global ? "found" : "not found (it stays asleep)");
+        if (off > 0x40000) global = nullptr;
+    }
+    return global && *global ? *global + off : nullptr;
+}
+static void FePedAwake(bool lit, bool awake) { if (uint8_t *m = FeMenuPed()) { m[2] = lit ? 1 : 0; m[3] = awake ? 0 : 1; } }
+
 static void FePedGone() {   // the one we gave: the menu draws its own copy, ours would stay in the world where you stand
     if (g_fe.ped && Exists(g_fe.ped)) { int p = g_fe.ped; N(N_SET_ENTITY_AS_MISSION_ENTITY, p, 1, 1); N(N_DELETE_ENTITY, &p); }
     g_fe.ped = 0;
@@ -85,6 +115,7 @@ static void FeClose() {
     if (!g_fe.on) return;
     if (NB(N<int>(N_IS_PAUSE_MENU_ACTIVE))) N(N_SET_FRONTEND_ACTIVE, 0);
     g_fe.on = g_fe.filled = false; g_fe.page = 0; g_fe.shown = FeView(); g_fe.pedFor = 0;
+    FePedAwake(false, false);
     FePedGone();
 }
 static uint32_t FeVersion(int page) {
@@ -141,7 +172,7 @@ static void FeSendCard(const FeView &v) {
 static void FeSendDetails(const FeView &v) {
     if (v.page != FEP_SETTINGS) return;
     Fe("SET_DATA_SLOT_EMPTY", {CelI(1)});
-    Fe("SET_COLUMN_TITLE", {CelI(1), CelS(""), CelS(v.card), CelI(v.verified ? 1 : 0), CelS(v.txd), CelS(v.tex), CelI(0), CelI(0)});
+    Fe("SET_COLUMN_TITLE", {CelI(1), CelS(""), CelS(v.card), CelI(v.verified ? 1 : 0), CelS(v.txd), CelS(v.tex), CelI(v.tex.empty() ? 0 : 1), CelI(0)});
     for (int i = 0; i < (int)v.details.size(); ++i) {
         const FeDetail &d = v.details[i];
         if (d.icon >= 0) Fe("SET_DATA_SLOT", {CelI(1), CelI(i), CelI(FE_MENU + 1), CelI(i), CelI(2), CelI(0), CelI(1), CelS(d.left), CelS(d.right), CelI(d.icon), CelI(0), CelB(false)});
@@ -190,6 +221,10 @@ static void FeOwnPlayers(const FeView &v) {
 }
 static void FePedTick(const FeView &v) {   // the character standing in the card
     if (v.page == FEP_SETTINGS || v.page == FEP_RACE || !v.ped || !Exists(v.ped)) return;
+    FePedAwake(true, true);
+    N(N_SET_SCRIPT_GFX_DRAW_BEHIND_PAUSEMENU, 1);   // the card's dark back: the ped's own view only covers half of the column in story mode
+    N(N_DRAW_RECT, 931.f / 1280.f, 375.f / 720.f, 288.f / 1280.f, 430.f / 720.f, 0, 0, 0, 255, 0);
+    N(N_SET_SCRIPT_GFX_DRAW_BEHIND_PAUSEMENU, 0);
     if (g_fe.pedFor == v.ped || Now() - g_fe.pedAt < 400) return;
     FePedGone();
     g_fe.pedAt = Now(); g_fe.pedFor = v.ped;
@@ -199,8 +234,6 @@ static void FePedTick(const FeView &v) {   // the character standing in the card
     N(N_SET_ENTITY_VISIBLE, ped, 1, 0);
     N(N_SET_ENTITY_COLLISION, ped, 0, 0);
     N(N_GIVE_PED_TO_PAUSE_MENU, ped, v.page == FEP_LOBBY ? 2 : 1);   // the menu owns it from here
-    N(N_SET_PAUSE_MENU_PED_LIGHTING, 1);   // as fmmc_launcher.c does
-    N(N_SET_PAUSE_MENU_PED_SLEEP_STATE, 1);
 }
 // each frame of a page: opens it, fills it, keeps it up to date. True once it can be used.
 static bool FeShow(const FeView &v) {
@@ -254,7 +287,7 @@ struct FeInput { bool select = false, back = false; int side = 0, move = 0; };
 static FeInput FeRead() {
     FeInput in;
     static int next = 0, held = 0, nextMove = 0, heldMove = 0;
-    auto down = [](int c) { return NB(N<int>(N_IS_CONTROL_PRESSED, 2, c)) || NB(N<int>(N_IS_DISABLED_CONTROL_PRESSED, 2, c)); };
+    auto down = [](int c) { return PadHeld(c) || NB(N<int>(N_IS_DISABLED_CONTROL_PRESSED, 2, c)); };
     auto rel = [](int c) { return NB(N<int>(N_IS_CONTROL_JUST_RELEASED, 2, c)) || NB(N<int>(N_IS_DISABLED_CONTROL_JUST_RELEASED, 2, c)); };
     int now = Now();
     int side = down(190) ? 1 : down(189) ? -1 : 0;
@@ -322,7 +355,7 @@ static bool FeDebugCommand(const std::vector<std::string> &a) {
     }
     if (a[0] == "fespin" && a.size() > 1) { N(N_PAUSE_MENU_SET_BUSY_SPINNER, std::atoi(a[1].c_str()), 0, 0); N(N_DISABLE_PAUSEMENU_SPINNER, 1); return true; }
     if (a[0] == "feped") { int p = N<int>(N_CLONE_PED, Me(), 0, 0, 1); N(N_GIVE_PED_TO_PAUSE_MENU, p, a.size() > 1 ? std::atoi(a[1].c_str()) : 2); N(N_SET_PAUSE_MENU_PED_LIGHTING, 1); N(N_SET_PAUSE_MENU_PED_SLEEP_STATE, 1); return true; }
-    if (a[0] == "fepl" && a.size() > 2) { N(N_SET_PAUSE_MENU_PED_LIGHTING, std::atoi(a[1].c_str())); N(N_SET_PAUSE_MENU_PED_SLEEP_STATE, std::atoi(a[2].c_str())); return true; }   // fepl <light> <awake>
+    if (a[0] == "fepl" && a.size() > 2) { FePedAwake(std::atoi(a[1].c_str()) != 0, std::atoi(a[2].c_str()) != 0); return true; }   // fepl <light> <awake>
     if (a[0] == "feps") {   // feps: what the menu's character is doing (test)
         static const char *A[][2] = {{"mp_sleep", "sleep_loop"}, {"mp_sleep", "sleep_intro"}, {"mp_sleep", "sleep_outro"}, {"mp_sleep", "bind_pose_180"}, {"mp_sleep", "bind_pose"}};
         std::string s;

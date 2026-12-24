@@ -9,6 +9,7 @@
 #pragma once
 #include <string>
 #include <windows.h>
+#include "common/character.h"
 #include "game/sync.h"
 
 namespace session {
@@ -21,12 +22,14 @@ struct Config {
     sync::Settings server;     // Windows game server (Phase 2 persistence)
 };
 
+void UseServer(const sync::Settings &server, const std::string &cacheDir);   // before entering Online: another server, with its own cache
 void Init(const Config &cfg);
 void Tick();                         // every frame, on the script fiber
 void OnKey(DWORD key);               // keyboard hook thread: only sets flags
 bool InYou();
 void EnterYou();                     // same as F10 -> Play as YOU (used by the start screen)
 std::string CharacterName();         // "" when no character exists yet
+const character::Character *SavedCharacter();   // null when no character exists yet
 std::string DisplayName();           // the name the others see (the account name, else the character's)
 // YOU character's money (other mods use it through the exports in main.cpp). AddMoney clamps at 0
 // and fails (false) when it would go negative or YOU is not active; it saves the profile.
@@ -42,6 +45,10 @@ bool ChangeAccount(int account, long long delta, const char *reason);
 // (copies up to cap-1 bytes + NUL), -1 when absent or YOU is not active.
 int GetData(const char *key, char *buf, int cap);
 bool SetData(const char *key, const char *value);   // 0 wallet, 1 bank, 2 deposit (<0 withdraw)
+std::string GetLook();                // hair, eyes, overlays and tattoos: "h drawable texture colour highlight;e eyes;o id index opacity c1 c2;...;t collection overlay;..."
+// The same text, only the entries that change ("tc" first to replace the tattoos). save = false: a preview on the ped; null: back to
+// the character's own look and clothes.
+bool SetLook(const char *text, bool save);
 bool AdoptOutfit();                  // the clothes worn now become YOU's (saved); false when YOU is not active
 bool HandleCommand(const std::string &line);   // remote test commands; false if unknown
 // A job's respawn point (a deathmatch's arena, a survival's spot): the next respawn of YOU there instead of at the

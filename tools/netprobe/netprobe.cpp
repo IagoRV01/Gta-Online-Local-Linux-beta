@@ -97,6 +97,7 @@ int main(int argc, char **argv) {
 
     if (enet_initialize() != 0) { std::printf("enet init failed\n"); return 2; }
     ENetHost *host = enet_host_create(nullptr, 1, kNumChannels, 0, 0);
+    if (host) host->mtu = 1100;   // also fits the internet link (link/)
     ENetAddress addr{};
     enet_address_set_host(&addr, ip);
     addr.port = (enet_uint16)port;

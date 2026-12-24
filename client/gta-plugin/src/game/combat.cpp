@@ -8,6 +8,7 @@
 #include "engine/shv.h"
 #include "game/net_client.h"
 #include "game/remote.h"
+#include "game/session.h"
 
 namespace combat {
 
@@ -19,6 +20,7 @@ static uint32_t g_lastAttackerWeapon = 0;
 static unsigned long long g_lastAttackedAt = 0;
 static uint16_t g_lastVehAttacker = 0;
 static unsigned long long g_lastVehAttackedAt = 0;
+static std::string g_killedBy;
 static uint32_t g_lastFired = 0;
 static unsigned long long g_lastFiredAt = 0;
 
@@ -98,8 +100,10 @@ uint16_t LastVehicleAttacker(int withinMs) {
     return g_lastVehAttacker && GetTickCount64() - g_lastVehAttackedAt < (unsigned long long)(withinMs > 0 ? withinMs : 0) ? g_lastVehAttacker : 0;
 }
 
+std::string KilledBy() { return g_killedBy; }
 void OnLocalDeath() {
     DeathMsg d;
+    g_killedBy = g_lastAttacker && GetTickCount64() - g_lastAttackedAt < 10000 ? remote::NameOf(g_lastAttacker) : "";
     if (g_lastAttacker && GetTickCount64() - g_lastAttackedAt < 10000) { d.killer = g_lastAttacker; d.weapon = g_lastAttackerWeapon; }
     else d.weapon = N<uint32_t>(N_GET_PED_CAUSE_OF_DEATH, gta::PlayerPed());
     wire::Writer w;
@@ -110,13 +114,9 @@ void OnLocalDeath() {
 
 void OnKillFeed(const KillFeedMsg &m) {
     uint16_t self = net::SelfNetId();
-    std::string victim = m.victim == self ? "You" : remote::NameOf(m.victim);
-    if (!m.killer) {
-        gta::Notify("~r~" + victim + "~s~ died.");
-    } else {
-        std::string killer = m.killer == self ? "You" : remote::NameOf(m.killer);
-        gta::Notify("~o~" + killer + "~s~ killed ~b~" + victim + "~s~.");
-    }
+    auto name = [&](uint16_t id) { std::string n = id == self ? session::DisplayName() : remote::NameOf(id); return n.empty() ? std::string("You") : n; };
+    if (!m.killer || m.killer == m.victim) gta::NotifyPlayers("TICK_DIED", "~a~ died.", name(m.victim));
+    else gta::NotifyPlayers("TICK_KILL", "~a~ killed ~a~", name(m.killer), name(m.victim));
     LOGI("combat", "-", "kill feed: victim %u killer %u weapon 0x%08X", m.victim, m.killer, m.weapon);
 }
 

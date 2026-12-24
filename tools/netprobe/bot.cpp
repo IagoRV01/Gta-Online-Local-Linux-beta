@@ -29,6 +29,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <fstream>
 #include <map>
@@ -71,6 +72,7 @@ int main(int argc, char **argv) {
 
     if (enet_initialize() != 0) { std::printf("enet init failed\n"); return 2; }
     ENetHost *host = enet_host_create(nullptr, 1, kNumChannels, 0, 0);
+    if (host) host->mtu = 1100;   // also fits the internet link (link/)
     ENetAddress addr{};
     enet_address_set_host(&addr, ip);
     addr.port = (enet_uint16)port;
@@ -107,10 +109,19 @@ int main(int argc, char **argv) {
     int svWave = 0, svCleared = 0, svKills = 0; long long svWaveDoneAt = 0, svNextKill = 0; bool svDown = false;
     auto progress = [&](uint16_t cps, uint32_t fin) { wire::Writer pw; Put(pw, RaceProgressMsg{cps, fin}); send(pw, kChanEvents, true); };
     // next-job vote
+    // Gori's organisations (Org.inc): hired 3 s after an offer (BOT_HIRE=0 never), scores in challenges; `boss <kind 1-3> <colour> <name>` runs one of its own
+    struct { int kind = 0, colour = 0; uint16_t boss = 0, offer = 0; std::string name; long long offerAt = 0, nextAt = 0; int chal = -1, score = 0; long long chalEnd = 0, scoreAt = 0; } org;
     int homeProp = -1, homeOb = -1; long long letInAt = 0; uint16_t visitorId = 0;   // the buzzer (Gori's Buzzer.inc)
     std::set<std::string> helloed; std::map<std::string, long long> voteAt; std::set<std::string> voted;
     uint32_t seq = 0;
     std::string myJson;
+    // NPC tests (v18). `mirror dx dy [dz]`: streams the leader's own NPCs and traffic back as ours, moved by that much, so its game
+    // draws each original and its copy side by side; `force <act> [arg]` / `forceflags <bits>` / `forceveh open off tyres windows state`
+    // change what the copies do; `npcs` lists the leader's nearest; `aim|knock|hurt|kill n [r]`, `jack`, `gun n` act on them.
+    bool mirror = false; Vec3 mirrorBy{}; int forceAct = -1, forceArg = 0; unsigned forceFlags = 0; int forceVeh[5] = {-1, 0, 0, 0, 0};
+    std::map<uint16_t, PopEntity> npc; std::map<uint16_t, long long> npcAt; uint32_t popSeq = 0;
+    uint16_t jackId = 0; long long jackAt = 0; uint32_t jackModel = 0;
+    uint32_t aimWeapon = 0; Vec3 aimAt{}; long long aimUntil = 0; std::map<int, int> actSeen; long long nextPopStat = 0; long long popBytes = 0; int popPk = 0;
 
     auto sendMsg = [&](uint16_t to, const std::string &kind, const std::string &text) {
         wire::Writer w; Put(w, PlayerMessageMsg{to, kind, text}); send(w, kChanEvents, true);
@@ -242,6 +253,9 @@ int main(int argc, char **argv) {
                 if (Get(r, mr)) std::printf("t=%.1fs money #%u ok %d wallet %lld bank %lld %s\n", T(), mr.requestId, mr.ok, (long long)mr.wallet, (long long)mr.bank, mr.reason.c_str());
                 break;
             }
+            case MsgType::CreationResult: { CreationResultMsg m; if (Get(r, m)) std::printf("t=%.1fs creation %s: %s %s\n", T(), m.id.c_str(), m.ok ? "ok" : "refused", m.reason.c_str()); break; }
+            case MsgType::CreationList: { CreationListMsg m; if (Get(r, m)) { std::printf("t=%.1fs %d published jobs\n", T(), (int)m.list.size()); for (auto &k : m.list) std::printf("  %s %s \"%s\" by %s rev %u\n", k.id.c_str(), k.kind.c_str(), k.title.c_str(), k.author.c_str(), k.rev); } break; }
+            case MsgType::CreationData: { CreationDataMsg m; if (Get(r, m)) std::printf("t=%.1fs creation data %s rev %u: %d bytes\n", T(), m.id.c_str(), m.rev, (int)m.data.size()); break; }
             case MsgType::PlayerMessageRelay: {
                 PlayerMessageRelayMsg m;
                 if (Get(r, m)) {
@@ -260,12 +274,50 @@ int main(int argc, char **argv) {
                         if (how == 0) sendMsg(m.from, "jir", tag + "|no");
                         if (how == 1) { sendMsg(m.from, "jia", tag + "|"); inviteJob = (uint32_t)std::atoi(tag.c_str()); inviteAt = Ms() + 3000; }
                     }
+                    if (m.kind == "ori" && !org.kind && EnvInt("BOT_HIRE", 1)) { org.offer = m.from; org.offerAt = Ms() + 3000; }
+                    if (m.kind == "orw") { std::istringstream o(m.text); std::string k, n, c; std::getline(o, k, '|'); std::getline(o, n, '|'); std::getline(o, c, '|'); org.kind = std::atoi(k.c_str()); org.name = n; org.colour = std::atoi(c.c_str()); org.boss = m.from; org.nextAt = 0; }
+                    if ((m.kind == "ork" || m.kind == "ord") && m.from == org.boss) { org.kind = 0; org.boss = 0; org.name.clear(); org.nextAt = 0; org.chal = -1; }
+                    if (m.kind == "orc" && m.from == org.boss) { int t = 0, secs = 60; std::sscanf(m.text.c_str(), "%d|%d", &t, &secs); org.chal = t; org.score = 0; org.chalEnd = Ms() + secs * 1000LL; }
+                    if (m.kind == "ora" && org.kind && !org.boss) sendMsg(m.from, "orw", std::to_string(org.kind) + "|" + org.name + "|" + std::to_string(org.colour));
+                    if (m.kind == "riq") sendMsg(m.from, "ria", "");   // Gori's Impromptu Race: accepted; `say rif <ms>` is its arrival
                     if (m.kind == "jih" && myJob && (uint32_t)std::atoi(tag.c_str()) == myJob) sendMsg(m.from, "jii", tag + "|" + lobbyKey);   // our lobby's activity
+                    if (m.kind == kMsgPopMigrate) {   // we take none of its NPCs
+                        std::string rep; std::istringstream is(m.text); std::string it;
+                        while (std::getline(is, it, ';')) if (it.size() > 2 && it[0] == 'o') rep += (rep.empty() ? "n|" : ";n|") + it.substr(2);
+                        if (!rep.empty()) sendMsg(m.from, kMsgPopMigrate, rep);
+                    }
                     if (m.kind == "jik") { join(0); done.insert(joined); joined = 0; }
                     if (m.kind == "jig") { readyTag = tag; readyAt = Ms() + 4000; }
                     if (m.kind == "njr") { voted.erase(tag); voteAt[tag] = Ms() + 4000; }
                     if (m.kind == "njd") std::printf("t=%.1fs the next job decided: %s\n", T(), m.text.c_str());
                 }
+                break;
+            }
+            case MsgType::PopRelay: {
+                PopRelayMsg m; popBytes += (long long)ev.packet->dataLength; ++popPk;
+                if (!Get(r, m) || m.authority != lead) break;
+                PopStateMsg out; out.seq = ++popSeq;
+                for (auto &e : m.e) {
+                    PopEntity &k = npc[e.id];
+                    PopEntity old = k; bool had = k.id != 0;
+                    k = e; npcAt[e.id] = Ms();
+                    if (had && !(e.flags & kPopHasDesc)) { memcpy(k.comp, old.comp, sizeof k.comp); k.color1 = old.color1; }
+                    if (e.kind == kPopPed && (e.flags & kPopAction)) ++actSeen[e.act];
+                    if (e.kind == kPopPed && (e.flags & kPopScenario)) ++actSeen[100 + e.scen];
+                    if (!mirror || e.kind == kPopTrain) continue;
+                    PopEntity c = e;
+                    c.flags &= ~(kPopMigrated | kPopPolice | kPopMissionEnt | kPopHostile);
+                    c.pos.x += mirrorBy.x; c.pos.y += mirrorBy.y; c.pos.z += mirrorBy.z;
+                    if (c.kind == kPopPed && !(c.flags & (kPopInVehicle | kPopDead))) {
+                        if (forceAct >= 0) { c.flags |= kPopAction; c.act = (uint8_t)forceAct; c.actArg = (uint8_t)forceArg; c.flags &= ~kPopScenario; if (forceAct != kActFlee && forceAct != kActPhone) { c.move = 0; c.vel = {}; } }
+                        c.flags |= (uint16_t)forceFlags;
+                        if (forceFlags & (kPopAiming | kPopShooting)) { c.flags |= kPopArmed; c.weapon = Joaat("WEAPON_PISTOL"); c.aim = {c.pos.x, c.pos.y + 20.f, c.pos.z + 1.f}; c.flags &= ~kPopScenario; }
+                    }
+                    if (c.kind == kPopVehicle) c.flags |= (uint16_t)(forceFlags & kPopBurning);
+                    if (c.kind == kPopVehicle && forceVeh[0] >= 0) { c.flags |= kPopExtra; c.doorsOpen = (uint8_t)forceVeh[0]; c.doorsOff = (uint8_t)forceVeh[1]; c.tyres = (uint8_t)forceVeh[2]; c.windows = (uint8_t)forceVeh[3]; c.vstate = (uint8_t)forceVeh[4]; }
+                    out.e.push_back(c);
+                }
+                if (!out.e.empty()) { wire::Writer w; Put(w, out); send(w, kChanState, false); }
                 break;
             }
             case MsgType::KillFeed: {
@@ -348,6 +400,9 @@ int main(int argc, char **argv) {
                 std::printf("t=%.1fs survival: wave %d cleared, %d kills\n", T(), svCleared, svKills);
             }
         }
+        if (org.offer && now >= org.offerAt) { sendMsg(org.offer, "ora", "-"); org.offer = 0; }
+        if (now >= org.nextAt) { org.nextAt = now + 10000; sendMsg(0, "ors", std::to_string(org.kind) + "|" + std::to_string(org.boss) + "|" + org.name + "|" + std::to_string(org.kind ? org.colour : -1) + "|" + (org.kind && !org.boss ? "5" : "0") + "|1"); }
+        if (org.chal >= 0 && now >= org.scoreAt) { org.scoreAt = now + 3000; if (now > org.chalEnd) org.chal = -1; else if (org.chal != 1) sendMsg(org.boss, "oru", std::to_string(org.score += 5)); }
         if (letInAt && now >= letInAt) { letInAt = 0; sendMsg(visitorId, "buzzok", std::to_string(homeProp)); std::printf("t=%.1fs let %s in\n", T(), names[visitorId].c_str()); }
         // the commands file
         if (now >= nextCmd) {
@@ -377,6 +432,7 @@ int main(int argc, char **argv) {
                 else if (c == "invite") sendMsg(0, "jiv", std::to_string(myJob) + "|" + name + "|" + lobbyTitle + "|Contact Mission");
                 else if (c == "ready") { sendMsg(0, "jig", std::to_string(myJob) + "|45"); }
                 else if (c == "kick") sendMsg(0, "jik", std::to_string(myJob));
+                else if (c == "boss") { is >> org.kind >> org.colour; std::getline(is >> std::ws, org.name); org.boss = 0; org.nextAt = 0; }
                 else if (c == "home") { is >> homeProp >> homeOb; }
                 else if (c == "drive") {
                     std::string model; is >> model >> stayAt.x >> stayAt.y >> stayAt.z; if (!(is >> carHeading)) carHeading = 0.f;
@@ -395,11 +451,58 @@ int main(int argc, char **argv) {
                 else if (c == "vote") { is >> voteSlot; voted.clear(); for (auto &[t, a] : voteAt) a = now; }
                 else if (c == "stay") { is >> stayAt.x >> stayAt.y >> stayAt.z; staying = true; following = false; }
                 else if (c == "follow") { staying = false; following = true; }
+                else if (c == "publish") {   // publish <id> <kind> <file> <title>: a job of the Creator
+                    std::string id, kind, file, title, data; is >> id >> kind >> file; std::getline(is >> std::ws, title);
+                    if (FILE *f = std::fopen(file.c_str(), "rb")) { char b[4096]; size_t n; while ((n = std::fread(b, 1, sizeof b, f)) > 0) data.append(b, n); std::fclose(f); }
+                    wire::Writer jw; Put(jw, CreationPublishMsg{id, kind, title, data}); send(jw, kChanEvents, true);
+                }
+                else if (c == "unpublish" || c == "fetch") { std::string id; is >> id; wire::Writer jw; PutId(jw, c == "fetch" ? MsgType::CreationRequest : MsgType::CreationDelete, id); send(jw, kChanEvents, true); }
+                else if (c == "jobs") { wire::Writer jw; PutHeader(jw, MsgType::CreationListRequest); send(jw, kChanEvents, true); }
                 else if (c == "say") { std::string k, rest; is >> k; std::getline(is, rest); if (!rest.empty() && rest[0] == ' ') rest.erase(0, 1); sendMsg(0, k, rest); }
+                else if (c == "mirror") { mirror = false; mirrorBy = {}; if (is >> mirrorBy.x >> mirrorBy.y) { is >> mirrorBy.z; mirror = true; } }
+                else if (c == "force") { forceAct = -1; forceArg = 0; is >> forceAct >> forceArg; if (!is && forceAct == 0) forceAct = -1; }
+                else if (c == "forceflags") { forceFlags = 0; is >> forceFlags; }
+                else if (c == "forceveh") { forceVeh[0] = -1; for (int &v : forceVeh) is >> v; }
+                else if (c == "npcs" || c == "aim" || c == "knock" || c == "hurt" || c == "kill" || c == "gun" || c == "jack" || c == "tyres") {
+                    int n = 5; is >> n;
+                    Vec3 me = staying ? stayAt : leadSt.pos;
+                    std::vector<std::pair<float, uint16_t>> nearby;
+                    for (auto &[id, e] : npc) {
+                        if (now - npcAt[id] > 1500 || (e.flags & kPopDead)) continue;
+                        if (c == "jack" || c == "tyres") { if (e.kind != kPopVehicle) continue; if (c == "jack") { bool drv = false; for (auto &[j, q] : npc) if (now - npcAt[j] < 1500 && q.kind == kPopPed && (q.flags & kPopInVehicle) && q.vehId == id && q.seat == -1) drv = true; if (!drv) continue; } }
+                        else if (e.kind != kPopPed || (e.flags & kPopInVehicle)) continue;
+                        float dx = e.pos.x - me.x, dy = e.pos.y - me.y, dz = e.pos.z - me.z;
+                        nearby.push_back({dx * dx + dy * dy + dz * dz, id});
+                    }
+                    std::sort(nearby.begin(), nearby.end());
+                    if (c == "jack" || c == "tyres") n = 1;
+                    std::string ev;
+                    for (int i = 0; i < n && i < (int)nearby.size(); ++i) {
+                        const PopEntity &e = npc[nearby[i].second];
+                        std::printf("  npc %u %08X %.1f m at %.1f %.1f %.1f move %u flags %04X act %u/%u scen %u say %u hp %u\n", e.id, e.model, std::sqrt(nearby[i].first), e.pos.x, e.pos.y, e.pos.z, e.move, e.flags, e.act, e.actArg, e.scen, e.say, e.health);
+                        std::string id = std::to_string(e.id);
+                        if (c == "aim") ev += "g|" + id + ";"; if (c == "knock") ev += "r|" + id + "|3|3|2;"; if (c == "hurt") ev += "d|" + id + "|20|" + std::to_string(kRifle) + ";";
+                        if (c == "kill") ev += "k|" + id + "|" + std::to_string(kRifle) + ";"; if (c == "tyres") ev += "x|" + id + "|3|3;";
+                        if (c == "aim" || c == "hurt" || c == "kill" || c == "gun") { aimWeapon = kRifle; aimAt = {e.pos.x, e.pos.y, e.pos.z + 0.4f}; aimUntil = now + 4000; }
+                        if (c == "gun") { Vec3 o{me.x, me.y, me.z + 0.6f}; wire::Writer sw; Put(sw, ShotMsg{kRifle, o, {e.pos.x + 1.5f, e.pos.y, e.pos.z}}); send(sw, kChanEvents, true); }
+                        if (c == "jack") { staying = true; following = false; float a = 2.f * std::atan2(e.rot.z, e.rot.w); stayAt = {e.pos.x - std::cos(a) * 1.6f, e.pos.y - std::sin(a) * 1.6f, e.pos.z}; carHeading = std::fmod(a * 57.2958f + 630.f, 360.f); jackId = e.id; jackAt = now + 1200; jackModel = e.model; }
+                    }
+                    if (!ev.empty()) { ev.pop_back(); sendMsg(lead, kMsgPopEvent, ev); }
+                }
                 else if (c == "quit") end = now;
             }
             f.close();
             if (any) std::ofstream(cmdFile, std::ios::trunc);
+        }
+        if (jackAt && now >= jackAt) {   // at its door: it is ours; at the wheel 2.5 s later
+            if (jackId) { sendMsg(lead, kMsgPopEvent, "c|" + std::to_string(jackId)); jackId = 0; jackAt = now + 2500; }
+            else { jackAt = 0; for (auto &[id, e] : npc) if (e.model == jackModel && std::fabs(e.pos.x - stayAt.x) < 6.f && std::fabs(e.pos.y - stayAt.y) < 6.f) { stayAt = e.pos; carHeading = std::fmod(2.f * std::atan2(e.rot.z, e.rot.w) * 57.2958f + 720.f, 360.f); } carModel = jackModel; }
+        }
+        if (now >= nextPopStat) {   // what the leader's game streams
+            nextPopStat = now + 15000; int p = 0, v = 0;
+            for (auto &[id, e] : npc) if (now - npcAt[id] < 1500) (e.kind == kPopPed ? p : v)++;
+            if (popPk) { std::printf("t=%.1fs its NPCs: %d peds, %d vehicles, %.1f KB/s, %d packets/s; seen", T(), p, v, popBytes / 15000.0, popPk / 15); for (auto &[a, n] : actSeen) std::printf(" %s%d:%d", a >= 100 ? "s" : "a", a % 100 + (a >= 200 ? 100 : 0), n); std::printf("\n"); }
+            popBytes = 0; popPk = 0; actSeen.clear();
         }
         // the state, 20 Hz
         if (authed && ready && now >= nextState) {
@@ -446,6 +549,10 @@ int main(int argc, char **argv) {
                 float bx = std::sin(hr) * 2.5f + std::cos(hr) * 1.2f, by = -std::cos(hr) * 2.5f + std::sin(hr) * 1.2f;
                 s.pos = {leadSt.pos.x + bx, leadSt.pos.y + by, leadSt.pos.z};
                 s.vel = leadSt.vel; s.heading = leadSt.heading; s.move = leadSt.move;
+            }
+            if (now < aimUntil && !(s.flags & kFlagInVehicle)) {
+                s.weapon = aimWeapon; s.flags |= kFlagAiming; s.aim = aimAt;
+                s.heading = std::fmod(std::atan2(-(aimAt.x - s.pos.x), aimAt.y - s.pos.y) * 57.2958f + 360.f, 360.f);
             }
             wire::Writer w; PutPlayerState(w, s); send(w, kChanState, false);
         }

@@ -37,6 +37,7 @@ struct MsState {
     int shop = -1, veh = 0, idx = -1, value = 100000, focus = 0, leftAt = 0, cam = 0, lastShop = -1, interior = 0;   // lastShop: wait until the car is out of its area
     std::string owned;                  // CaptureVehicle of what is bought: previews go back to it
     float camAngle = 0.f; Vec3 camPos{}, camAt{};
+    Vec3 bay{}; float bayH = 0.f;         // where the car stands
     bool camInit = false, hoodOpen = false;
 };
 static MsState g_ms;
@@ -77,7 +78,7 @@ static bool MsBuy(int price, const char *what) {   // pay and keep the car as it
 }
 // an item that fits on hover and is bought on select; `owned` marks what the car has
 static Item MsItem(const std::string &label, int price, bool owned, std::function<void()> apply, const char *what, const std::string &desc = "") {
-    return {label, owned ? "Owned" : Money(price), desc,
+    return {label, owned ? "#garage" : Money(price), desc,
             [price, owned, apply, what] { if (owned) return; MsRevert(); apply(); if (!MsBuy(price, what)) MsRevert(); },
             [apply] { MsRevert(); apply(); }};
 }
@@ -113,10 +114,10 @@ static void MsCameraTick() {
     case MF_TOP: ox = 3.5f; oy = 3.5f; oz = 3.2f; break;
     case MF_ENGINE: ox = 0.6f; oy = 4.2f; oz = 2.6f; ay = 1.4f; az = 0.6f; break;
     case MF_INSIDE: ox = 0.9f; oy = -0.4f; oz = 1.0f; ax = -0.4f; ay = 0.6f; az = 0.5f; break;
-    default: {   // a slow turn around the car
-        g_ms.camAngle += 0.12f;
+    default: {   // Online's stand camera; the right stick (or the mouse) turns it around the car
+        g_ms.camAngle += N<float>(N_GET_DISABLED_CONTROL_NORMAL, 0, 1) * 2.2f;
         float r = g_ms.camAngle * 3.14159265f / 180.f;
-        ox = std::sin(r) * 5.0f; oy = std::cos(r) * 5.0f; oz = 1.5f;
+        ox = std::sin(r) * 6.6f; oy = std::cos(r) * 6.6f; oz = 1.55f;
     }
     }
     // inside the garage: a camera beyond its walls or roof sees the shell, not the interior (MLOs render through
@@ -139,6 +140,7 @@ static void MsCameraTick() {
     N(N_POINT_CAM_AT_COORD, g_ms.cam, g_ms.camAt.x, g_ms.camAt.y, g_ms.camAt.z);
 }
 
+#include "ModShopCuts.inc"
 // ---- doors
 static void MsDoors(const MsShop &s, bool open) {
     for (int h : {s.door1, s.door2}) {
@@ -160,23 +162,31 @@ static void MsEnter(int shop) {
     uint32_t model = (uint32_t)N<int>(N_GET_ENTITY_MODEL, v);
     auto it = g_catByHash.find(model);
     if (it != g_catByHash.end() && g_cat[it->second].price > 0) g_ms.value = g_cat[it->second].price;
-    N(N_DO_SCREEN_FADE_OUT, 500); Wait(550);
-    MsDoors(s, true);
+    MsPedMake(shop);
+    bool cut = MsPlay(shop, v, true);
+    if (!Exists(v) || Dead(Me())) { g_ms = MsState(); N(N_RENDER_SCRIPT_CAMS, 0, 0, 0, 1, 0, 0); return; }
+    if (!cut) { N(N_DO_SCREEN_FADE_OUT, 500); Wait(550); }
+    float bayH = 0.f; Vec3 bay = MsBay(shop, &bayH);
+    g_ms.bay = bay; g_ms.bayH = bayH;
     if (s.kind == 2) if (const InteriorDef *d = FindInterior("arenaws")) {   // the workshop is an interior far from its door
         g_ms.interior = LoadInterior(*d);
-        N(N_REQUEST_COLLISION_AT_COORD, s.px, s.py, s.pz);
+        N(N_REQUEST_COLLISION_AT_COORD, bay.x, bay.y, bay.z);
         for (int i = 0; i < 40 && g_ms.interior && !NB(N<int>(N_IS_INTERIOR_READY, g_ms.interior)); ++i) Wait(50);
     }
-    N(N_SET_ENTITY_COORDS, v, s.px, s.py, s.pz + 0.5f, 0, 0, 0, 0);
+    N(N_SET_ENTITY_COORDS, v, bay.x, bay.y, bay.z + (s.kind == 2 ? 0.5f : 0.f), 0, 0, 0, 0);
     if (s.kind == 2) for (int i = 0; i < 30 && !NB(N<int>(N_HAS_COLLISION_LOADED_AROUND_ENTITY, v)); ++i) Wait(50);
-    N(N_SET_ENTITY_HEADING, v, s.ph);
+    N(N_SET_ENTITY_HEADING, v, bayH);
     N<int>(N_SET_VEHICLE_ON_GROUND_PROPERLY, v, 5.0f);
+    MsDoorsSet(shop, 0.f, 1);
     N(N_SET_VEHICLE_FORWARD_SPEED, v, 0.f);
     N(N_FREEZE_ENTITY_POSITION, v, 1);
     N(N_SET_VEHICLE_ENGINE_ON, v, 0, 1, 1);
     N(N_SET_VEHICLE_MOD_KIT, v, 0);
     g_ms.owned = CaptureVehicle(v);
-    g_ms.cam = N<int>(N_CREATE_CAM_WITH_PARAMS, "DEFAULT_SCRIPTED_CAMERA", s.px, s.py, s.pz + 2.f, 0.f, 0.f, 0.f, 50.f, 0, 2);
+    if (g_ms.cam) N(N_DESTROY_CAM, g_ms.cam, 0);
+    N(N_SET_VEHICLE_LIGHTS, v, 2);
+    g_ms.camAngle = shop == 3 || shop == 4 ? 22.f : -45.f;   // Online's stand camera: from the front left; Paleto Bay and Route 68 have a steel frame there
+    g_ms.cam = N<int>(N_CREATE_CAM_WITH_PARAMS, "DEFAULT_SCRIPTED_CAMERA", bay.x, bay.y, bay.z + 2.f, 0.f, 0.f, 0.f, 42.f, 0, 2);
     N(N_SET_CAM_ACTIVE, g_ms.cam, 1);
     N(N_RENDER_SCRIPT_CAMS, 1, 0, 0, 1, 0, 0);
     MsFocus(MF_OVERVIEW); MsCameraTick();
@@ -184,7 +194,7 @@ static void MsEnter(int shop) {
     g_menuBanner = s.kind == 2 ? "ShopUI_Title_ArenaWar" : s.kind == 1 ? "ShopUI_Title_Supermod" : "ShopUI_Title_Carmod";
     N(N_REQUEST_STREAMED_TEXTURE_DICT, g_menuBanner, 0);
     g_menuOpen = true; g_stack.clear(); Open((MenuId)MS_ROOT);
-    N(N_DO_SCREEN_FADE_IN, 500);
+    if (!cut) N(N_DO_SCREEN_FADE_IN, 500);
     Log("modshop: %s, vehicle %d (garage %d, value %d)", s.name, v, g_ms.idx, g_ms.value);
 }
 static void MsExit() {
@@ -192,30 +202,54 @@ static void MsExit() {
     int v = g_ms.veh;
     CloseMenu();
     g_menuBanner = nullptr;
-    N(N_DO_SCREEN_FADE_OUT, 500); Wait(550);
-    if (Exists(v)) {
-        MsRevert();
-        if (g_ms.hoodOpen) N(N_SET_VEHICLE_DOOR_SHUT, v, 4, 1);
-        // facing away from the entry area, and a little further out than Online's cutscene end (clear of the area)
-        float cx = (s.ax + s.bx) * 0.5f, cy = (s.ay + s.by) * 0.5f;
-        float dx = s.ex - cx, dy = s.ey - cy, len = std::max(0.1f, std::sqrt(dx * dx + dy * dy));
-        float h = std::atan2(-dx, dy) * 180.f / 3.14159265f;
-        float ox = s.ex + dx / len * 4.f, oy = s.ey + dy / len * 4.f;
-        N(N_FREEZE_ENTITY_POSITION, v, 0);
-        N(N_SET_ENTITY_COORDS, v, ox, oy, s.ez + 0.5f, 0, 0, 0, 0);
-        N(N_SET_ENTITY_HEADING, v, h);
-        N<int>(N_SET_VEHICLE_ON_GROUND_PROPERLY, v, 5.0f);
-        N(N_SET_VEHICLE_ENGINE_ON, v, 1, 1, 0);
-        N(N_SET_VEHICLE_FORWARD_SPEED, v, 4.f);
+    if (Exists(v)) { MsRevert(); if (g_ms.hoodOpen) N(N_SET_VEHICLE_DOOR_SHUT, v, 4, 1); N(N_SET_VEHICLE_LIGHTS, v, 0); }
+    if (Exists(v) && MsPlay(g_ms.shop, v, false)) {
+        N(N_STOP_RENDERING_SCRIPT_CAMS_USING_CATCH_UP, 0, 0.f, 3, 0);
+        if (g_ms.cam) N(N_DESTROY_CAM, g_ms.cam, 0);
+    } else {
+        N(N_DO_SCREEN_FADE_OUT, 500); Wait(550);
+        if (Exists(v)) {
+            // facing away from the entry area, and a little further out than Online's cutscene end (clear of the area)
+            float cx = (s.ax + s.bx) * 0.5f, cy = (s.ay + s.by) * 0.5f;
+            float dx = s.ex - cx, dy = s.ey - cy, len = std::max(0.1f, std::sqrt(dx * dx + dy * dy));
+            float h = std::atan2(-dx, dy) * 180.f / 3.14159265f;
+            float ox = s.ex + dx / len * 4.f, oy = s.ey + dy / len * 4.f;
+            N(N_FREEZE_ENTITY_POSITION, v, 0);
+            N(N_SET_ENTITY_COORDS, v, ox, oy, s.ez + 0.5f, 0, 0, 0, 0);
+            N(N_SET_ENTITY_HEADING, v, h);
+            N<int>(N_SET_VEHICLE_ON_GROUND_PROPERLY, v, 5.0f);
+            N(N_SET_VEHICLE_ENGINE_ON, v, 1, 1, 0);
+            N(N_SET_VEHICLE_FORWARD_SPEED, v, 4.f);
+        }
+        if (g_ms.cam) { N(N_RENDER_SCRIPT_CAMS, 0, 0, 0, 1, 0, 0); N(N_DESTROY_CAM, g_ms.cam, 0); }
+        N(N_SET_GAMEPLAY_CAM_RELATIVE_HEADING, 0.f);
+        Wait(300);
+        N(N_DO_SCREEN_FADE_IN, 500);
     }
-    if (g_ms.cam) { N(N_RENDER_SCRIPT_CAMS, 0, 0, 0, 1, 0, 0); N(N_DESTROY_CAM, g_ms.cam, 0); }
-    N(N_SET_GAMEPLAY_CAM_RELATIVE_HEADING, 0.f);
-    Wait(300);
-    N(N_DO_SCREEN_FADE_IN, 500);
     if (MsPersonal()) Notify("Your ~b~personal vehicle~s~ is saved with its modifications.");
     int shop = g_ms.shop;
     g_ms = MsState();
     g_ms.leftAt = Now(); g_ms.lastShop = shop;
+}
+static int g_lastSold = -100000000;
+static void MsSell(int value) {   // the shop keeps the car: you walk out
+    const MsShop &s = MS_SHOPS[g_ms.shop];
+    int v = g_ms.veh, me = Me(), shop = g_ms.shop;
+    g_lastSold = Now();
+    CloseMenu(); g_menuBanner = nullptr;
+    N(N_DO_SCREEN_FADE_OUT, 500); Wait(550);
+    float dx = s.ex - (s.ax + s.bx) * 0.5f, dy = s.ey - (s.ay + s.by) * 0.5f, len = std::max(0.1f, std::sqrt(dx * dx + dy * dy));
+    N(N_SET_ENTITY_COORDS, me, s.ex + dx / len * 4.f, s.ey + dy / len * 4.f, s.ez, 0, 0, 0, 0);
+    N(N_SET_ENTITY_HEADING, me, std::atan2(-dx, dy) * 180.f / 3.14159265f);
+    if (Exists(v)) { N(N_SET_ENTITY_AS_MISSION_ENTITY, v, 1, 1); N(N_DELETE_VEHICLE, &v); }
+    if (g_ms.cam) { N(N_RENDER_SCRIPT_CAMS, 0, 0, 0, 1, 0, 0); N(N_DESTROY_CAM, g_ms.cam, 0); }
+    N(N_SET_GAMEPLAY_CAM_RELATIVE_HEADING, 0.f);
+    g_ms = MsState(); g_ms.leftAt = Now(); g_ms.lastShop = shop;
+    Wait(300);
+    N(N_DO_SCREEN_FADE_IN, 500);
+    AddCash(value);
+    Sound("PURCHASE", "HUD_LIQUOR_STORE_SOUNDSET");
+    GiveRP(100, "vehicle sold");
 }
 static bool MsBack(const Frame &f) {   // g_menuBackHook: put the previews back; leaving the root leaves the shop
     if (!MsActive() || f.id < MS_ROOT || f.id > MS_LIVERY) return false;
@@ -244,8 +278,8 @@ static void MsConvert(const BennyUp &u) {
     if (!LoadModel(m)) return;
     N(N_DO_SCREEN_FADE_OUT, 400); Wait(450);
     int a = 0, b = 0; N(N_GET_VEHICLE_COLOURS, old, &a, &b);
-    N(N_SET_ENTITY_COORDS, old, s.px, s.py, s.pz - 30.f, 0, 0, 0, 0);
-    int v = N<int>(N_CREATE_VEHICLE, m, s.px, s.py, s.pz + 0.5f, s.ph, 0, 0, 0);
+    N(N_SET_ENTITY_COORDS, old, g_ms.bay.x, g_ms.bay.y, g_ms.bay.z - 30.f, 0, 0, 0, 0);
+    int v = N<int>(N_CREATE_VEHICLE, m, g_ms.bay.x, g_ms.bay.y, g_ms.bay.z + 0.2f, g_ms.bayH, 0, 0, 0);
     N(N_SET_MODEL_AS_NO_LONGER_NEEDED, m);
     N(N_SET_ENTITY_AS_MISSION_ENTITY, v, 1, 1);
     N(N_SET_VEHICLE_COLOURS, v, a, b);
@@ -405,7 +439,14 @@ static bool ModShopMenu(const Frame &f, std::string &title, std::string &sub, st
         items.push_back({"Windows", ">", "", [] { Open((MenuId)MS_WINDOWS); }, [] { MsFocus(MF_TOP); }});
         if (s.kind == 1) for (int t : {25, 26, 37, 38, 42, 43, 45, 46}) MsCategory(items, v, t);
         if (s.kind == 2) for (int t = 25; t <= 46; ++t) MsCategory(items, v, t);   // arena vehicles put their armour, rams, spikes and weapons here
-        items.push_back({"Exit", "", "Drive out of the shop.", [] { MsExit(); }, [] { MsFocus(MF_OVERVIEW); }});
+        if (!MsPersonal() && s.kind == 0) {   // Online: Los Santos Customs buys the cars you bring off the street, one every 48 minutes
+            int body = (int)N<float>(N_GET_VEHICLE_BODY_HEALTH, v), value = MsRound(std::max(500.f, std::min(20000.f, g_ms.value * 0.1f)) * (body < 900 ? 0.7f : 1.f));
+            bool wait = Now() - g_lastSold < 48 * 60000;
+            items.push_back({"Sell", wait ? "" : Money(value), wait ? "Los Santos Customs won't buy another vehicle from you yet. Come back later." : "Sell this vehicle to Los Santos Customs.", [value, wait] {
+                if (wait) { Sound("ERROR", "HUD_FRONTEND_DEFAULT_SOUNDSET"); return; }
+                MsSell(value);
+            }, [] { MsFocus(MF_OVERVIEW); }});
+        }
         return true;
     }
     case MS_PAIR: {
@@ -652,11 +693,23 @@ static void ModShopTick() {
     } else if (!YouActive() && g_bennysBlip) RemoveBlip(g_bennysBlip);
     if (MsActive()) {
         MsCameraTick();
-        N(N_DISABLE_CONTROL_ACTION, 0, 75, 1);   // no getting out
+        N(N_DISABLE_ALL_CONTROL_ACTIONS, 0);
         N(N_HIDE_HUD_AND_RADAR_THIS_FRAME);
         if (!g_menuOpen) { Open((MenuId)MS_ROOT); g_menuOpen = true; }   // the menu is the shop: it cannot be closed with the menu key
         if (!Exists(g_ms.veh) || Dead(Me())) { CloseMenu(); g_menuBanner = nullptr; if (g_ms.cam) { N(N_RENDER_SCRIPT_CAMS, 0, 0, 0, 1, 0, 0); N(N_DESTROY_CAM, g_ms.cam, 0); } g_ms = MsState(); }
         return;
+    }
+    MsPedTick();
+    if (YouActive()) {   // the doors go up as you come close (an empty street does not need checking every frame)
+        static int nextDoor = 0;
+        if (Now() > nextDoor) {
+            nextDoor = Now() + 700;
+            Vec3 mp = Pos(Me());
+            for (int i = 0; i < NMS_ONLINE; ++i) {
+                const MsV &o = MS_ONLINE[i].org; float dx = mp.x - o.x, dy = mp.y - o.y, d2 = dx * dx + dy * dy;
+                if (d2 < 60.f * 60.f) { MsDoorsAuto(i); MsPedMake(i); if (InAnyVehicle()) MsRequestCut(i, true); }
+            }
+        }
     }
     if (!YouActive() || !InAnyVehicle() || g_menuOpen || g_mActive || Now() - g_ms.leftAt < 3000) return;
     int v = MyVehicle(), me = Me();
@@ -673,7 +726,7 @@ static void ModShopTick() {
         if (!NB(N<int>(N_IS_ENTITY_IN_ANGLED_AREA, v, s.ax, s.ay, s.az, s.bx, s.by, s.bz, s.w, 0, 1, 0))) continue;
         if (N<int>(N_GET_PLAYER_WANTED_LEVEL, Player()) > 0) { Help(std::string("Lose the cops before going into ") + (s.kind ? "Benny's." : "Los Santos Customs.")); return; }
         if (cls == 18) { Help("Emergency vehicles cannot be modified here."); return; }
-        if (N<float>(N_GET_ENTITY_SPEED, v) > 12.f) return;
+        if (!MsFacing(i, v) || N<float>(N_GET_ENTITY_SPEED, v) > (i < NMS_ONLINE ? 30.f : 12.f)) return;
         if (s.kind == 2 && !Owns("Arena Workshop: Maze Bank Arena")) { Help("Buy the ~b~Arena Workshop~s~ (Maze Bank Foreclosures) to upgrade arena vehicles here."); return; }
         MsEnter(i);
         return;

@@ -58,8 +58,10 @@ function renderPanel(d) {
     + (sv.names.length ? `<dt>Who</dt><dd>${sv.names.map(esc).join(", ")}</dd>` : "")
     + (w ? `<dt>World</dt><dd>${String(w.hour).padStart(2, "0")}:${String(w.minute).padStart(2, "0")} · ${esc(w.weather)}${w.blackout ? " · BLACKOUT" : ""}</dd>` : "") + `</dl>`;
 
+  renderNet(d.internet || {});
+
   const ge = d.godeye;
-  $("pGodEye").innerHTML = `<dl class="pdl"><dt>Running</dt><dd>${fmtAge(ge.uptime)} · Node ${esc(ge.node)} · ${fmtBytes(ge.rss)}</dd>`
+  $("pGodEye").innerHTML = `<dl class="pdl"><dt>Running</dt><dd>${fmtAge(ge.uptime)} · ${esc(ge.engine)} · ${fmtBytes(ge.rss)}</dd>`
     + `<dt>Viewers</dt><dd>${ge.browsers} open page${ge.browsers === 1 ? "" : "s"}</dd>`
     + `<dt>Public address</dt><dd>${ge.lastPublic == null ? "no visit since GodEye started" : `last visit ${fmtAge(ge.lastPublic)} ago`}</dd>`
     + `<dt>Maps</dt><dd>2D ${ge.map2d ? "✓" : "missing"} · 3D ${ge.map3d ? `built ${esc(ge.map3d.replace(/^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d).*/, "$3/$2/$1 $4:$5"))}` : "missing"}</dd>`
@@ -91,6 +93,36 @@ function renderPanel(d) {
 
   $("pAudit").innerHTML = d.audit.length ? d.audit.map((e) => `<div class="ev"><time>${fmtWhen(e.at)}</time><span><b>${esc(e.user)}</b> ${esc(describe(e))}${e.ok ? "" : " (refused)"}</span></div>`).join("") : `<p class="pnote">No actions yet.</p>`;
 }
+
+// friends over the internet: the invite code, who is in and how they are connected
+function renderNet(n) {
+  const row = (f, live) => `<tr data-id="${esc(f.id)}" data-name="${esc(f.name || "that PC")}"><td><b>${esc(f.name || "friend")}</b></td>`
+    + (live ? `<td>${f.rtt} ms · ${f.direct ? "direct" : "relay"}</td><td>${fmtAge(f.seconds)}</td><td>${fmtBytes(f.up + f.down)}</td>`
+        + `<td class="pact"><button data-net="kick" class="ghost">Kick</button><button data-net="ban" class="ghost danger">Ban</button></td>`
+      : `<td colspan="3">banned</td><td class="pact"><button data-net="unban" class="ghost">Let in again</button></td>`) + `</tr>`;
+  const friends = n.friends || [], bans = n.bans || [];
+  $("pNet").innerHTML = `<p class="pstate ${n.ready ? "ok" : n.on ? "warn" : ""}">${n.ready ? "On: friends can join" : n.on ? "Connecting to the internet…" : "Off: only your own network can join"}</p>`
+    + (n.code ? `<p class="invite"><code>${esc(n.code)}</code></p>` : "")
+    + `<div class="btns"><button data-net="${n.on ? "off" : "on"}" class="ghost">${n.on ? "Turn off" : "Turn on"}</button>`
+    + (n.code ? `<button data-net="copy" class="ghost">Copy invite code</button><button data-net="renew" class="ghost">New code</button>` : "") + `</div>`
+    + (friends.length || bans.length ? `<table class="ptable"><thead><tr><th>Friend</th><th>Connection</th><th>Here for</th><th>Data</th><th></th></tr></thead><tbody>${friends.map((f) => row(f, true)).join("")}${bans.map((f) => row(f, false)).join("")}</tbody></table>` : n.code ? `<p class="pnote">Nobody is connected over the internet.</p>` : "");
+}
+$("pNet").addEventListener("click", async (e) => {
+  const b = e.target.closest("button[data-net]");
+  if (!b) return;
+  const op = b.dataset.net, row = b.closest("tr");
+  if (op === "copy") {
+    const code = $("pNet").querySelector("code");
+    try { await navigator.clipboard.writeText(code.textContent); toast("Invite code copied", false, "ok"); }
+    catch { getSelection().selectAllChildren(code); toast("Press Ctrl+C to copy the code"); }
+    return;
+  }
+  if (op === "renew" && !confirm("Make a new code? The old one stops working and everybody has to join again.")) return;
+  if (op === "ban" && !confirm(`Ban ${row.dataset.name}? That PC cannot come back, even with a new code.`)) return;
+  b.disabled = true;
+  const r = await api("api/panel/internet", { op, id: row?.dataset.id || "" });
+  if (r.ok) renderNet(r.data); else { b.disabled = false; toast(r.data.error || "refused", true, "error"); }
+});
 
 // accounts: role, password, delete (one row at a time)
 $("pUsers").addEventListener("change", async (e) => {

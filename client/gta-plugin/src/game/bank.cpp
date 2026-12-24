@@ -98,7 +98,7 @@ void Frame(int me) {
     if (now - g_lastScan > 400) { g_lastScan = now; g_atm = NearestAtm(me); }
     if (!g_atm) return;
     gta::Help("Press ~INPUT_CONTEXT~ to use the ATM.");
-    if (gta::JustPressed(kContext)) Menu(true);
+    if (gta::JustPressed(kContext) && !gta::MenuUp()) Menu(true);
 }
 
 bool HandleCommand(const std::string &v, std::istringstream &in) {

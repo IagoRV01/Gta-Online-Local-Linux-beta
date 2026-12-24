@@ -213,7 +213,7 @@ static const WebVehicle WEB_VEHICLES[] = {
     {10, 220, 688, "horus", 2950000},
     {10, 221, 689, "velenogt", 3000000},
     {10, 222, 690, "lrcgt", 2650000},
-    {10, 223, 691, "warden", 0},
+    {10, 223, 691, "warden", 1650000},   // estimated: its price only exists on Rockstar's server
     {10, 224, 692, "cartuccia", 1850000},
     {11, 3, 13, "duster", 275000},
     {11, 4, 10, "shamal", 1150000},

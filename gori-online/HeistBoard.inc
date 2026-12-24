@@ -302,7 +302,7 @@ static void HbFrame() {
     N(N_DISABLE_ALL_CONTROL_ACTIONS, 0);
     int setups = HEISTS[g_hb.heist].stages - 1;
     bool fin = HbFinale(g_hb.heist);
-    auto pressed = [](int c) { return NB(N<int>(N_IS_DISABLED_CONTROL_JUST_PRESSED, 2, c)) || NB(N<int>(N_IS_CONTROL_JUST_PRESSED, 2, c)); };
+    auto pressed = [](int c) { return NB(N<int>(N_IS_DISABLED_CONTROL_JUST_PRESSED, 2, c)) || PadJust(c); };
     if (!fin && (pressed(174) || pressed(175))) {   // left / right: the setups
         g_hb.sel = (g_hb.sel + (pressed(175) ? 1 : setups - 1)) % std::max(1, setups);
         HbBegin("HIGHLIGHT_ITEM"); HbInt(g_hb.sel); HbInt(0); HbBool(false); HbBool(false); HbEnd();

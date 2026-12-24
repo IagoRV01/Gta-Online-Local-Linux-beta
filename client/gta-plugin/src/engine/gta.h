@@ -48,6 +48,8 @@ void FadeIn(int ms);
 
 // ---- HUD (call every frame)
 void Notify(const std::string &text);
+void Busy(const std::string &text);   // the game's loading spinner, bottom right; "" takes it away
+void NotifyPlayers(const char *label, const char *fallback, const std::string &a, const std::string &b = "");   // a feed line about players: ~a~ = their names
 void Help(const std::string &text);
 void Rect(float x, float y, float w, float h, Color c);    // centre-based, 0..1 screen units
 void Text(const std::string &t, float x, float y, float scale, Color c, int align = 1, int font = 0, float wrapEnd = 1.f);
@@ -59,6 +61,7 @@ void DisableAllControls();
 void DisableControl(int action);
 bool JustPressed(int action);    // works for disabled controls too
 bool Pressed(int action);
+bool MenuUp();
 // Blocking onscreen keyboard. Returns false if the player cancelled.
 bool Keyboard(const char *title, const std::string &initial, int maxLen, std::string &out);
 

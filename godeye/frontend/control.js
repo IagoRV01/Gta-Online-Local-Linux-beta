@@ -32,6 +32,8 @@ function renderAuth() {
     who.innerHTML = auth.control === false && !canSignup ? "" : `<button id="loginBtn" class="ghost">${auth.setup ? "Set up GodEye" : canSignup ? "Log in · Sign up" : "Log in"}</button>`;
     $("control").hidden = true;
     $("gameBox").hidden = true;
+    $("rwBtn").hidden = true;
+    if (typeof closeRewind === "function" && rewind) closeRewind();
     if (typeof closePanel === "function") closePanel();
     const b = $("loginBtn");
     if (b) b.onclick = () => openAuth(auth.setup ? "signup" : "login");
@@ -44,16 +46,18 @@ function renderAuth() {
   if (typeof loadGame === "function") loadGame();   // Phase 14: credits, events, leaderboard
   $("roleTag").textContent = auth.role;
   for (const g of document.querySelectorAll(".ctl")) g.hidden = !g.dataset.need.split(" ").some((a) => auth.can.includes(a));
-  for (const b of document.querySelectorAll("[data-act]")) b.hidden = !auth.can.includes(b.dataset.act);
+  for (const b of document.querySelectorAll("[data-act], [data-place]")) b.hidden = !auth.can.includes(b.dataset.act ?? b.dataset.place);
+  $("markName").parentElement.hidden = !auth.can.includes("mark");
+  $("rwBtn").hidden = false;
   camPower("status");
   onDrive(auth.drive || null);
 }
 
 // the access dialog: log in, or make an account (the first one is the ADMIN; then a side to play)
 const ROLE_BLURB = {
-  HACKER: "Traffic lights, blackouts and cameras: hack the city.",
-  DISPATCH: "Wanted stars, police alerts and roadblocks: hunt the players.",
-  OPERATOR: "Weather, time, cameras, messages and events: run the show.",
+  HACKER: "Cars, radars, traffic lights and drones: hack the city.",
+  DISPATCH: "Stars, police units, roadblocks and the helicopter: hunt the players.",
+  OPERATOR: "Weather, time, supply crates, cameras and events: run the show.",
 };
 let authMode = "login";
 function openAuth(mode) {
@@ -93,7 +97,7 @@ $("loginForm").addEventListener("submit", async (ev) => {
 $("loginCancel").onclick = () => $("loginDlg").close();
 
 // ---- actions
-const PLAYER_ACTIONS = new Set(["wanted", "alert", "roadblock", "drone", "rcbomb", "taxis"]);
+const PLAYER_ACTIONS = new Set(["wanted", "alert", "roadblock", "drone", "rcbomb", "taxis", "heli", "spikes", "emp", "brakes", "jam", "swarm", "heal", "move"]);
 const FREE = new Set(["freerc", "freeknoway"]);
 
 async function act(payload) {
@@ -208,9 +212,13 @@ for (const b of document.querySelectorAll("[data-act]")) {
   b.addEventListener("click", () => {
     const p = { action: b.dataset.act, value: b.dataset.value };
     if (p.action === "traffic") p.seconds = Number($("trafficSecs").value);
+    if (p.action === "blackout" && p.value === "on") p.seconds = Number($("blackoutSecs").value);
     act(p);
   });
 }
+
+$("weatherPick").onchange = () => { const v = $("weatherPick").value; $("weatherPick").value = ""; if (v) act({ action: "weather", value: v }); };
+$("timeForm").addEventListener("submit", (ev) => { ev.preventDefault(); if ($("timePick").value) act({ action: "time", value: $("timePick").value.slice(0, 5) }); });
 
 $("msgForm").addEventListener("submit", (ev) => {
   ev.preventDefault();
@@ -223,14 +231,14 @@ $("msgForm").addEventListener("submit", (ev) => {
 function updateCooldowns() {
   if (!auth.user) return;
   const now = Date.now();
-  for (const b of document.querySelectorAll("[data-act]")) {
-    const until = auth.cooldowns?.[b.dataset.act] ?? 0;
+  for (const b of document.querySelectorAll("[data-act], [data-place]")) {
+    const key = b.dataset.act ?? b.dataset.place, until = auth.cooldowns?.[key] ?? 0;
     const left = Math.ceil((until - now) / 1000);
     if (!b.dataset.label) b.dataset.label = b.textContent;
-    const price = typeof priceOf === "function" ? priceOf(b.dataset.act, b.dataset.value) : 0;   // Phase 14
+    const price = typeof priceOf === "function" ? priceOf(key, b.dataset.value) : 0;   // Phase 14
     b.disabled = left > 0;
     b.textContent = left > 0 ? `${b.dataset.label} · ${left}s` : b.dataset.label + (price ? ` ◈${price}` : "");
-    b.title = typeof needsHack === "function" && needsHack(b.dataset.act, b.dataset.value) ? "Needs a hack first" : "";
+    b.title = typeof needsHack === "function" && needsHack(key, b.dataset.value) ? "Needs a hack first" : "";
   }
   const p = selected != null ? players.get(selected)?.info : null, car = selected != null ? freeCars.get(selected) : null;
   $("targetName").textContent = car ? `${car.driver || "free drive"}'s ${car.kind === 7 ? "RC Bandito" : "Knoway"}`
@@ -282,6 +290,17 @@ function describe(e) {
     case "wanted": return `set ${name(a)}'s wanted level ${rest[0]}`;
     case "alert": return `sent a police alert to ${name(a)}`;
     case "roadblock": return `set up a roadblock ahead of ${name(a)}`;
+    case "heli": return `sent a police helicopter after ${name(a)}`;
+    case "spikes": return `laid spike strips ahead of ${name(a)}`;
+    case "emp": return `switched off ${name(a)}'s car with an EMP`;
+    case "brakes": return `cut ${name(a)}'s brakes`;
+    case "jam": return `jammed ${name(a)}'s radar`;
+    case "swarm": return `turned the traffic against ${name(a)}`;
+    case "drop": return `dropped a supply crate${a === "all" ? "" : ` for ${name(a)}`}`;
+    case "mark": return rest[0] === "clear" ? "cleared the marks on the map" : `marked "${rest.slice(2).join(" ")}" on ${a === "all" ? "everyone" : name(a)}'s map`;
+    case "heal": return `healed ${name(a)}`;
+    case "move": return `moved ${name(a)}`;
+    case "freeze": return a === "on" ? "stopped the clock" : "set the clock running";
     case "drone": return `sent a taser drone after ${name(a)}`;
     case "rcbomb": return isCam(a) ? "took an RC Bandito for a drive" : `sent an RC Bandito packed with C4 at ${name(a)}`;
     case "taxis": return isCam(a) ? "took a Knoway for a drive" : `hacked the Knoway self-driving cars to ram ${name(a)}`;
@@ -290,7 +309,7 @@ function describe(e) {
     case "weather": return a === "auto" ? "let the weather run on its own" : `changed the weather to ${a}`;
     case "time": return `set the time to ${a} ${rest.join(":")}`;
     case "notify": return `sent a message to ${a === "all" ? "everyone" : name(a)}`;
-    case "event": return a === "manhunt" ? `started a manhunt on ${name(rest[0])}` : `started the event "${EVENT_NAMES[a] ?? a}"`;
+    case "event": return rest[0] ? `started "${EVENT_NAMES[a] ?? a}" on ${name(rest[0])}` : `started the event "${EVENT_NAMES[a] ?? a}"`;
     case "eventEnd": return `"${EVENT_NAMES[a] ?? a}" is over`;
     case "eventStop": return `stopped "${EVENT_NAMES[a] ?? a}"`;
     case "bounty": return `collected a ${rest[0]}-credit bounty on ${name(a)}`;

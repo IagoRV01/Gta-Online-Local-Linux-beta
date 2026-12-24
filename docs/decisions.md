@@ -47,7 +47,9 @@ Each entry: context → decision → evidence → consequences. Newest last.
 
 **Evidence.** BC-250 (native Linux) → Windows server: RTT 1 ms, 0 % loss, 20 Hz snapshots, two clients seeing each other (2026-10-07).
 
-## ADR-003 — C++ everywhere for the game path; TypeScript for GodEye
+## ADR-003 — C++ everywhere for the game path; Rust for GodEye
+
+**Updated 2026-12-22:** GodEye's server and launcher were TypeScript (Node 24) and C++; both are now one Rust program, `godeye/server`.
 
 See [architecture.md](architecture.md#why-one-language-c-for-the-client-server-and-protocol). The client cannot be managed code (ADR-001). Sharing `protocol.h` and `character.cpp` between client and server removes a whole class of bugs.
 
@@ -91,3 +93,14 @@ plugin shows its own STORY MODE / LOCAL ONLINE screen once the game has loaded (
 - The profile is stored at `<GTA>\LocalOnline\cache\character.json`.
 - It uses exactly the JSON the server will store (`character::ToJson`), with `revision` for optimistic concurrency.
 - Phase 2 makes the server authoritative. The file becomes a cache, refreshed from the server on every login.
+
+## ADR-008 — Friends over the internet: iroh inside the mod
+
+**Context.** The mod was LAN only. The user wants a private server: a PC or laptop as the host and friends at home (2026-12-22).
+
+**Decision.** `link/`, a Rust crate on [iroh](https://github.com/n0-computer/iroh) (QUIC): the host in GodEye.exe, the friend's side as a DLL
+the plugin loads. One invite code gives the game and GodEye. The protocol and the game server do not change.
+
+**Why.** No ports, no accounts, works behind CGNAT, encrypted. The options are compared in [internet-server.md](internet-server.md).
+
+**Evidence.** GTA under Proton on the BC-250 joined with a pasted code, made a character and played (direct, 1 ms, same house). Relay only: about 110 ms.

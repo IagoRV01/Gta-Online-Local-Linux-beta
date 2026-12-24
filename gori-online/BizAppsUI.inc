@@ -12,7 +12,7 @@ static const char *DATANET_MOVIE = "GORI_DATANET_SYSTEMS";   // our copy of DISR
 static const char *DN_IMG = "dn_";                            // its images: dn_generic.ytd (dn_resupply, dn_unlock_1...)
 
 struct BizApp {
-    int kind = 0;                 // 1 SecuroServ, 2 DataNet
+    int kind = 0;                 // 1 SecuroServ, 2 DataNet, 3 Darnell Inc. (DarnellInc.inc)
     int mv = 0, pi = -1;
     int rvSel = 0, rvAux = 0, rvScr = 0;
     int screen = -1, pollAt = 0, openedAt = 0;
@@ -36,7 +36,7 @@ static void PText(const std::string &t) {   // our own text, through the game's 
 }
 static void AppInput(int id) { AppCall("SET_INPUT_EVENT"); PInt(id); AppEnd(); }
 static void AppSound(const char *name, const char *set) { N(N_PLAY_SOUND_FRONTEND, -1, name, set, 1); }
-static std::string PlayerTag() { const char *n = N<const char *>(N_GET_PLAYER_NAME, Player()); return n && *n ? n : "Gori"; }
+static std::string PlayerTag() { return MbName(); }
 static int CustInt(const std::string &key, int def = 0) { auto it = g_cust.find(key); return it == g_cust.end() ? def : it->second; }
 static void CustAdd(const std::string &key, int v) { g_cust[key] = CustInt(key) + v; }
 
@@ -366,8 +366,10 @@ static void BizOpenDataNet(int pi) {
 }
 
 // ================================================================ the frame: draw, forward the input, answer the buttons
+static void DaSelect(int sel); static bool DaBack(); static const char *DaSet();   // DarnellInc.inc
 static void BizAppTick() {
     DcResearchTick();
+    if (!g_app.kind && !g_secSeat && g_secPending) { auto f = g_secPending; g_secPending = nullptr; f(); }   // chosen in an app opened from the phone
     if (!g_app.kind || !g_app.mv) return;
     N(N_DISABLE_ALL_CONTROL_ACTIONS, 0);
     N(N_HIDE_HUD_AND_RADAR_THIS_FRAME);
@@ -375,7 +377,7 @@ static void BizAppTick() {
     auto just = [](int c) { return NB(N<int>(N_IS_DISABLED_CONTROL_JUST_PRESSED, 2, c)); };
     bool kbm = NB(N<int>(N_IS_USING_KEYBOARD_AND_MOUSE, 2));
     // which screen is showing (log in / branch / stats close the app on Back)
-    if (!g_app.rvScr && Now() >= g_app.pollAt) { AppCall("GET_CURRENT_SCREEN_ID"); g_app.rvScr = N<int>(N_END_SCALEFORM_MOVIE_METHOD_RETURN_VALUE); g_app.pollAt = Now() + 250; }
+    if (g_app.kind != 3 && !g_app.rvScr && Now() >= g_app.pollAt) { AppCall("GET_CURRENT_SCREEN_ID"); g_app.rvScr = N<int>(N_END_SCALEFORM_MOVIE_METHOD_RETURN_VALUE); g_app.pollAt = Now() + 250; }
     if (g_app.rvScr && NB(N<int>(N_IS_SCALEFORM_MOVIE_METHOD_RETURN_VALUE_READY, g_app.rvScr))) { g_app.screen = N<int>(N_GET_SCALEFORM_MOVIE_METHOD_RETURN_VALUE_INT, g_app.rvScr); g_app.rvScr = 0; }
     // mouse / sticks
     if (kbm) {
@@ -389,7 +391,7 @@ static void BizAppTick() {
         AppCall("SET_ANALOG_STICK_INPUT"); PBool(true); PFloat(lx); PFloat(ly); PBool(false); AppEnd();
         AppCall("SET_ANALOG_STICK_INPUT"); PBool(false); PFloat(rx); PFloat(ry); PBool(false); AppEnd();
     }
-    for (int c : {187, 188, 189, 190, 205, 206, 207, 208}) if (just(c)) AppInput(c);   // D-pad / arrow keys jump between buttons, bumpers
+    for (int c : {187, 188, 189, 190, 205, 206, 207, 208}) if (just(c)) { AppInput(c); if (g_app.kind == 3) AppSound("Nav", DaSet()); }   // D-pad / arrow keys jump between buttons, bumpers
     // accept: the movie, then which button it was
     if (Now() - g_app.openedAt > 400 && (just(237) || just(201)) && !g_app.rvSel) {
         AppInput(just(237) ? 237 : 201);
@@ -401,11 +403,12 @@ static void BizAppTick() {
         int sel = N<int>(N_GET_SCALEFORM_MOVIE_METHOD_RETURN_VALUE_INT, g_app.rvSel);
         int wh = g_app.rvAux ? N<int>(N_GET_SCALEFORM_MOVIE_METHOD_RETURN_VALUE_INT, g_app.rvAux) : -1;
         g_app.rvSel = g_app.rvAux = 0;
-        if (g_app.kind == 1) SecSelect(sel, wh); else DnSelect(sel);
+        if (g_app.kind == 1) SecSelect(sel, wh); else if (g_app.kind == 3) DaSelect(sel); else DnSelect(sel);
         if (!g_app.kind) return;   // closed
     }
     // back: on the first screens it logs off, elsewhere the movie goes back by itself
     if (Now() - g_app.openedAt > 600 && (just(202) || just(238) || just(200))) {
+        if (g_app.kind == 3) { if (DaBack()) { AppSound("Cancel", DaSet()); AppClose(); return; } N(N_DRAW_SCALEFORM_MOVIE_FULLSCREEN, g_app.mv, 255, 255, 255, 255, 0); return; }
         bool top = g_app.kind == 1 ? (g_app.screen == 0 || g_app.screen == 3 || g_app.screen < 0) : (g_app.screen <= 1);
         if (g_app.pending) { g_app.pending = 0; AppCall("HIDE_OVERLAY"); AppEnd(); }
         else if (top) { AppSound(g_app.kind == 1 ? "Logout" : "Click_Back", g_app.kind == 1 ? SS_SET : DL_SET); AppClose(); return; }

@@ -5,7 +5,7 @@
 // pays everyone by position when the host ends it. Standings come through LocalOnline_GetRaceStandings
 // ("name\tkills\tdeaths\tme").
 enum { DM_LIST = 250, DM_ARENA };
-struct DmArena { const char *name; float x, y, z, r; };
+typedef JobPlace DmArena;
 static const DmArena DM_ARENAS[] = {
     {"Vinewood Bowl", 683.f, 570.f, 129.5f, 60.f},   // was the Pillbox building site (our apartment complex now) {"Elysian Island Docks", 1000.f, -3060.f, 5.9f, 80.f},
     {"Legion Square", 195.f, -934.f, 30.7f, 50.f}, {"Sandy Shores Airfield", 1720.f, 3270.f, 41.1f, 90.f},
@@ -13,6 +13,9 @@ static const DmArena DM_ARENAS[] = {
     {"Vespucci Beach", -1600.f, -1100.f, 4.3f, 70.f}, {"Cypress Flats", 850.f, -2100.f, 30.f, 60.f},
 };
 static const int NDM_ARENAS = (int)(sizeof DM_ARENAS / sizeof *DM_ARENAS);
+static bool DmOk(int a) { return (a >= 0 && a < NDM_ARENAS) || (a >= JOB_TEST_ID && JobMapOf(a, false)); }
+static const DmArena &DmAt(int a) { if (a >= JOB_TEST_ID) if (JobMap *m = JobMapOf(a, false)) return m->at; return DM_ARENAS[a >= 0 && a < NDM_ARENAS ? a : 0]; }
+static std::vector<int> DmIds() { return JobMapIds(NDM_ARENAS, false); }
 static const char *DM_LOADOUT_NAMES[3] = {"Pistols", "Rifles", "Heavy"};
 static const std::vector<const char *> DM_LOADOUTS[3] = {
     {"WEAPON_PISTOL", "WEAPON_COMBATPISTOL", "WEAPON_PISTOL50"},
@@ -46,8 +49,25 @@ static std::vector<DmScore> DmScores() {
     }
     return out;
 }
+static std::vector<Vec3> CorPeersAt() {   // where the other players are
+    std::vector<Vec3> v;
+    if (!LO().getPlayers || !LO().getPlayerPed) return v;
+    for (auto &l : Split(CoopFetch(LO().getPlayers), '\n')) { int p = LO().getPlayerPed((unsigned)std::strtoul(l.c_str(), nullptr, 10)); if (p && Exists(p)) v.push_back(Pos(p)); }
+    return v;
+}
+static float g_dmSpawnH = 0.f;
 static Vec3 DmSpawnPoint(int arena) {
-    const DmArena &a = DM_ARENAS[arena];
+    g_dmSpawnH = (float)Rand(360);
+    if (arena >= JOB_TEST_ID) if (JobMap *m = JobMapOf(arena, false)) if (!m->spawns.empty()) {   // the author's: the one furthest from the others, of three
+        const std::pair<Vec3, float> *best = nullptr; float bd = -1.f;
+        for (int k = 0; k < 3; ++k) {
+            const auto &s = m->spawns[(size_t)Rand((int)m->spawns.size())]; float d = 1e6f;
+            for (auto &o : CorPeersAt()) d = std::min(d, Dist(o, s.first));
+            if (d > bd) { bd = d; best = &s; }
+        }
+        g_dmSpawnH = best->second; return V3(best->first.x, best->first.y, best->first.z + 1.f);
+    }
+    const DmArena &a = DmAt(arena);
     for (int tries = 0; tries < 8; ++tries) {
         float ang = (float)Rand(6283) / 1000.f, r = a.r * (0.3f + (float)Rand(60) / 100.f);
         float x = a.x + std::cos(ang) * r, y = a.y + std::sin(ang) * r;
@@ -75,7 +95,7 @@ static void DmPlaceInArena() {
     int me = Me();
     if (InAnyVehicle()) N(N_TASK_LEAVE_VEHICLE, me, MyVehicle(), 16);
     N(N_SET_ENTITY_COORDS, me, p.x, p.y, p.z, 0, 0, 0, 0);
-    N(N_SET_ENTITY_HEADING, me, (float)Rand(360));
+    N(N_SET_ENTITY_HEADING, me, g_dmSpawnH);
     N(N_SET_PLAYER_WANTED_LEVEL, Player(), 0, 0); N(N_SET_PLAYER_WANTED_LEVEL_NOW, Player(), 0);
 }
 static void DmBegin(int startsInMs) {
@@ -85,8 +105,9 @@ static void DmBegin(int startsInMs) {
     g_dm.back = Pos(Me()); g_dm.backH = N<float>(N_GET_ENTITY_HEADING, Me());
     g_dm.given.clear();
     JobSkyUp();
-    const DmArena &a = DM_ARENAS[g_dm.arena];
+    const DmArena &a = DmAt(g_dm.arena);
     N(N_REQUEST_COLLISION_AT_COORD, a.x, a.y, a.z);
+    JobMapStand(g_dm.arena, false);
     DmPlaceInArena();
     N(N_FREEZE_ENTITY_POSITION, Me(), 1);   // held until the floor is there (without it you could fall under the map)
     for (int i = 0; i < 100 && !NB(N<int>(N_HAS_COLLISION_LOADED_AROUND_ENTITY, Me())); ++i) Wait(50);
@@ -97,6 +118,7 @@ static void DmBegin(int startsInMs) {
     Log("dm: %s, %d min, %s, starts in %d ms", a.name, g_dm.minutes, DM_LOADOUT_NAMES[g_dm.loadout], startsInMs);
 }
 static void DmCleanup() {
+    N(N_SET_POLICE_IGNORE_PLAYER, Player(), 0);
     int me = Me();
     if (LO().setRespawnPoint) LO().setRespawnPoint(0, 0, 0, 0, 0);
     N(N_FREEZE_ENTITY_POSITION, me, 0);
@@ -105,13 +127,14 @@ static void DmCleanup() {
     Vec3 b = g_dm.back; float h = g_dm.backH;
     g_dm = DmRun();
     JobSkyUp();
+    JobMapOff();
     Teleport(b.x, b.y, b.z, h);
     JobSkyDown();
 }
 static void DmHost(int arena, int minutes, int loadout) {
     if (g_mActive || g_race.phase != RP_NONE) { Notify("~r~Finish your race or job first."); return; }
     if (!LO().jobOpenKind || !CoopAvailable()) { Notify("~r~Deathmatches need GTA Local Online."); return; }
-    const DmArena &a = DM_ARENAS[arena];
+    const DmArena &a = DmAt(arena);
     int payout = 10000 * minutes / 5;
     if (!LO().jobOpenKind(a.name, a.x, a.y, a.z, payout, 2)) { Notify("~r~Could not open the deathmatch."); return; }
     g_dm = DmRun();
@@ -123,7 +146,7 @@ static void DmHost(int arena, int minutes, int loadout) {
 }
 static void DmHostStart() {
     if (!g_dm.host || g_dm.phase != DP_LOBBY || !LO().jobUpdate) return;
-    const DmArena &a = DM_ARENAS[g_dm.arena];
+    const DmArena &a = DmAt(g_dm.arena);
     std::string cfg = "D|" + std::to_string(g_dm.arena) + "|" + std::to_string(g_dm.minutes) + "|" + std::to_string(g_dm.loadout);
     LO().jobUpdate(COOP_RUNNING, 0, a.x, a.y, a.z, cfg.c_str());
     g_dm.phase = DP_NONE;   // DmFollowJob picks up the start time
@@ -135,9 +158,13 @@ static void DmFollowJob() {
     std::string cur;
     for (char c : g_coop.text + "|") { if (c == '|') { f.push_back(cur); cur.clear(); } else cur += c; }
     if (f.size() < 4) return;
+    if (!DmOk(std::atoi(f[1].c_str()))) {   // a player's own arena this game is still getting
+        static int said = 0; if (Now() - said > 8000) { said = Now(); Notify("Downloading the Job..."); }
+        return;
+    }
     bool host = g_coop.hosting || g_coop.host == "you";
     g_dm.host = host;
-    g_dm.arena = std::max(0, std::min(NDM_ARENAS - 1, std::atoi(f[1].c_str())));
+    g_dm.arena = std::atoi(f[1].c_str());
     g_dm.minutes = std::max(1, std::atoi(f[2].c_str()));
     g_dm.loadout = std::max(0, std::min(2, std::atoi(f[3].c_str())));
     g_dm.payout = g_coop.payout;
@@ -165,14 +192,15 @@ static void DmResults() {
                      (sc[i].kills || sc[i].deaths) ? Money((long long)(g_dm.payout * share[i < 8 ? i : 7])) : std::string("-")};
         rows.push_back(row);
     }
-    JobBoard(std::string("Deathmatch: ") + DM_ARENAS[g_dm.arena].name, std::to_string(g_dm.minutes) + " minutes", JB_VERSUS,
+    JobBoard(std::string("Deathmatch: ") + DmAt(g_dm.arena).name, std::to_string(g_dm.minutes) + " minutes", JB_VERSUS,
              {{"POSITION", 0.f}, {"KILLS", 0.55f}, {"DEATHS", 0.67f}, {"K/D RATIO", 0.79f}, {"CASH", 0.91f}}, rows, 4);
 }
 static void DmTick() {
     DmFollowJob();
     if (g_dm.phase == DP_NONE || g_dm.phase == DP_LOBBY) return;
     int me = Me();
-    if ((!g_coop.id || g_coop.kind != 2 || g_coop.status == COOP_CLOSED) && g_dm.phase != DP_RESULTS) { Notify("The deathmatch was cancelled."); DmCleanup(); return; }
+    if (!g_jobTest && (!g_coop.id || g_coop.kind != 2 || g_coop.status == COOP_CLOSED) && g_dm.phase != DP_RESULTS) { Notify("The deathmatch was cancelled."); DmCleanup(); return; }
+    NoCops();
     if (g_dm.phase == DP_COUNTDOWN) {
         int left = g_dm.startAt - Now();
         int n = left > 3000 ? -1 : left > 0 ? left / 1000 + 1 : 0;
@@ -198,7 +226,7 @@ static void DmTick() {
         if (LO().setRespawnPoint) {
             if (!dead && Now() >= g_dm.respawnAt) {
                 Vec3 sp = DmSpawnPoint(g_dm.arena);
-                LO().setRespawnPoint(sp.x, sp.y, sp.z, (float)Rand(360), 8000);
+                LO().setRespawnPoint(sp.x, sp.y, sp.z, g_dmSpawnH, 8000);
                 g_dm.respawnAt = Now() + 3000;
             }
             int n = LO().respawnCount();
@@ -206,16 +234,17 @@ static void DmTick() {
             else if (n != g_dm.respawns) { g_dm.respawns = n; DmLoadout(); }   // its weapons are the last save's: the arena's again
         } else if (dead) g_dm.wasDead = true;
         else if (g_dm.wasDead) { g_dm.wasDead = false; Wait(1500); DmPlaceInArena(); DmLoadout(); }
-        const DmArena &a = DM_ARENAS[g_dm.arena];
+        const DmArena &a = DmAt(g_dm.arena);
         float d = std::hypot(Pos(me).x - a.x, Pos(me).y - a.y);
         if (!dead && d > a.r * 1.3f) {
             if (!g_dm.outside) g_dm.outside = Now();
             int left = 10 - (Now() - g_dm.outside) / 1000;
-            Text("Get back to the arena: " + std::to_string(std::max(0, left)), 0.5f, 0.85f, 0.5f, 4, 255, 80, 80, 255, 0, 1.f, true);
+            OutOfArea("Return to the ~y~deathmatch area.", left);
             if (left <= 0) { g_dm.outside = 0; DmPlaceInArena(); }
         } else g_dm.outside = 0;
         DmHud();
         if (Now() >= g_dm.endAt) {
+            if (g_jobTest) { DmCleanup(); return; }
             if (g_dm.host && LO().jobUpdate && !g_dm.ended) { g_dm.ended = true; LO().jobUpdate(COOP_PASSED, 0, a.x, a.y, a.z, ""); }
             if (g_dm.host || g_coop.status >= COOP_PASSED || Now() > g_dm.endAt + 15000) {
                 g_dm.phase = DP_RESULTS; g_dm.resultsUntil = Now() + 10000;
@@ -228,7 +257,7 @@ static void DmTick() {
                 int mine = 0;
                 for (auto &x : sc) if (x.me) mine = x.kills + x.deaths;
                 long long cash = mine ? (long long)(g_dm.payout * share[std::min(7, pos - 1)]) : 0;
-                JobCelebrate(DM_ARENAS[g_dm.arena].name, pos, true, g_dm.minutes * 60000, rpBefore, rp, cash, "");
+                JobCelebrate(DmAt(g_dm.arena).name, pos, true, g_dm.minutes * 60000, rpBefore, rp, cash, "");
                 g_dm.resultsUntil += 9000;
             }
         }
@@ -250,16 +279,16 @@ static bool DmMenu(const Frame &f, std::string &title, std::string &sub, std::ve
             items.push_back({"Cancel Deathmatch", "", "", [] { if (LO().jobUpdate) LO().jobUpdate(COOP_CLOSED, 0, 0, 0, 0, ""); g_dm = DmRun(); CloseMenu(); }});
             return true;
         }
-        for (int i = 0; i < NDM_ARENAS; ++i) items.push_back({DM_ARENAS[i].name, ">", "Host a deathmatch here.", [i] { Open((MenuId)DM_ARENA, i); }});
+        for (int i : DmIds()) items.push_back({DmAt(i).name, ">", "Host a deathmatch here.", [i] { Open((MenuId)DM_ARENA, i); }});
         return true;
     }
     case DM_ARENA: {
         int a = f.param;
-        title = DM_ARENAS[a].name; sub = "DEATHMATCH";
+        title = DmAt(a).name; sub = "DEATHMATCH";
         items.push_back({"Time Limit", "< " + std::to_string(g_dmSelMin) + " min >", "", [] { g_dmSelMin = g_dmSelMin >= 15 ? 5 : g_dmSelMin + 5; }});
         items.push_back({"Weapons", std::string("< ") + DM_LOADOUT_NAMES[g_dmSelLoad] + " >", "Given to everyone (with full armor) at every spawn.", [] { g_dmSelLoad = (g_dmSelLoad + 1) % 3; }});
         items.push_back({"Play", Money(10000 * g_dmSelMin / 5) + " to the winner", "The deathmatch's lobby: the other players join from Jobs.", [a] { CloseMenu(); OpenDmCorona(a); }});
-        items.push_back({"Set GPS", "", "", [a] { N(N_SET_NEW_WAYPOINT, DM_ARENAS[a].x, DM_ARENAS[a].y); CloseMenu(); }});
+        items.push_back({"Set GPS", "", "", [a] { N(N_SET_NEW_WAYPOINT, DmAt(a).x, DmAt(a).y); CloseMenu(); }});
         return true;
     }
     }

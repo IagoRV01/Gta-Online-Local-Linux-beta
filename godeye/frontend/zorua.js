@@ -10,7 +10,7 @@ const MOOD = {
   credits: "Sad", cooldown: "Sigh", offline: "Crying", error: "Stunned", aborted: "Sigh", ok: "Happy",
 };
 const ROLE_ZORUA = { HACKER: "Hisui-Determined", DISPATCH: "Shouting", OPERATOR: "Inspired", ADMIN: "Shiny-Normal" };
-const EVENT_ZORUA = { storm: "Surprised", gridlock: "Stunned", manhunt: "Shouting", happyhour: "Joyous" };
+const EVENT_ZORUA = { storm: "Surprised", gridlock: "Stunned", manhunt: "Shouting", happyhour: "Joyous", supply: "Inspired", lockdown: "Angry", uprising: "Dizzy", blizzard: "Sigh", amnesty: "Happy" };
 
 // the <img> for a portrait (40×40 pixel art), or "" without the sprites
 function zImg(name, cls = "zport") {

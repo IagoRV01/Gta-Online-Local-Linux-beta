@@ -27,6 +27,8 @@ struct RaceDef {
     int defLaps = 0;                          // the race's own lap count (Rockstar's)
     std::vector<RaceCpExt> ext;               // per checkpoint (Rockstar's), may be empty
     std::vector<std::string> tfVehicles;
+    std::string author;                       // made by a player in the Creator
+    int tod = 0, weather = 0;                 // the Creator's choices: the lobby starts from them
 };
 struct RaceClass { const char *name, *desc; std::vector<const char *> models; };
 static const RaceClass RACE_CLASSES[] = {
@@ -58,6 +60,7 @@ struct RaceRun {
     RaceDef def;
     RaceOpts opts;
     bool worldHeld = false;
+    bool died = false; int spawnAt = 0, aliveAt = 0;   // killed while racing: back in the vehicle at the last checkpoint
     int resultRp = 0;   // the RP this race gave you (the results board)
     int lapStart = 0, lapBest = 0, pb = 0;   // this lap's start and the best lap (ms into the race); your record on this race (0 none)   // our time of day / weather is on (the server's world held off)
     int laps = 1, phase = RP_NONE;
@@ -74,6 +77,7 @@ struct RaceRun {
     int payout = 0;
 };
 static RaceRun g_race;
+static bool g_jobTestOk = false;   // (g_jobTest: GoriOnline.cpp)   // a job played from the Creator to try it: no pay, no RP, no records, back to the Creator at its end
 static std::vector<int> g_wjobBlips;   // WorldJobs.inc
 static bool g_wjobReset = false;   // the map options changed
 static int g_wjobsAt = -100000;
@@ -151,6 +155,40 @@ static RaceCpExt RaceCpKind(const std::string &s) {
     }
     return e;
 }
+// Rockstar's air and sea races came through the converter with cars in their vehicle list (their class numbers count from the aircraft and
+// the boats): only what flies or floats stays, and a list left empty gets the class the race's own text speaks of
+static bool RaceOwnClass(const RaceDef &d) { return d.type == "Air Race" || d.type == "Sea Race"; }   // nobody chooses a car class for these
+static void RaceFixVehicles(RaceDef &d) {
+    if (!RaceOwnClass(d)) return;
+    bool sea = d.type == "Sea Race";
+    std::string t = d.name + " " + d.desc;
+    for (char &c : t) c = (char)std::tolower((unsigned char)c);
+    bool heli = t.find("chopper") != std::string::npos || t.find("helicopter") != std::string::npos, ski = t.find("seashark") != std::string::npos;
+    std::vector<std::string> keep;
+    for (auto &m : d.vehicles) {
+        int cls = N<int>(N_GET_VEHICLE_CLASS_FROM_NAME, ModelHash(m));
+        if (sea ? cls == 14 : cls == 15 || cls == 16) keep.push_back(m);
+    }
+    if (keep.size() < 2 && (sea || heli || keep.empty())) {   // a race for one jet stays with it
+        std::vector<const char *> more = ski ? std::vector<const char *>{"seashark", "seashark2", "seashark3"}
+            : sea ? std::vector<const char *>{"jetmax", "speeder", "squalo", "suntrap", "tropic", "toro", "dinghy", "seashark"}
+            : heli ? std::vector<const char *>{"buzzard2", "frogger", "maverick", "swift", "volatus", "supervolito"}
+                   : std::vector<const char *>{"stunt", "besra", "duster", "mammatus", "velum", "vestra", "cuban800", "dodo"};
+        for (const char *m : more) if (NB(N<int>(N_IS_MODEL_IN_CDIMAGE, Joaat(m)))) keep.push_back(m);
+    }
+    if (!keep.empty()) d.vehicles = keep;
+}
+// the Creator's short form of the props: <Props><P>x,y,z,rx,ry,rz,hash,dynamic,tint</P>...</Props>
+static void RacePropsShort(const std::string &s, std::vector<RaceProp> &out) {
+    for (const std::string &p : XmlAll(XmlInner(s, "Props"), "P")) {
+        auto f = Split(p, ',');
+        if (f.size() < 9) continue;
+        auto n = [&](int i) { return (float)std::atof(f[i].c_str()); };
+        RaceProp rp; rp.pos = V3(n(0), n(1), n(2)); rp.rot = V3(n(3), n(4), n(5));
+        rp.hash = (uint32_t)std::strtoll(f[6].c_str(), nullptr, 10); rp.dyn = f[7] == "1"; rp.tex = std::atoi(f[8].c_str());
+        out.push_back(rp);
+    }
+}
 static bool LoadRaceFile(const std::string &file, RaceDef &d, bool withProps) {
     std::string s;
     if (!ReadUtf8File(g_dir + "GoriOnline\\Races\\" + file, s)) return false;
@@ -164,12 +202,14 @@ static bool LoadRaceFile(const std::string &file, RaceDef &d, bool withProps) {
         d.grid.push_back({XmlVec(XmlInner(sp, "Position")), (float)std::atof(XmlInner(sp, "Heading").c_str())});
     for (const std::string &v : XmlAll(XmlInner(s, "AvailableVehicles"), "VehicleHash")) d.vehicles.push_back(v);
     d.laps = XmlInner(s, "LapsAvailable") != "false";
-    d.type = XmlInner(s, "Type");
+    d.type = XmlInner(s, "Type"); d.author = XmlInner(s, "Author");
+    d.tod = std::clamp(std::atoi(XmlInner(s, "Tod").c_str()), 0, 3); d.weather = std::clamp(std::atoi(XmlInner(s, "Weather").c_str()), 0, 6);
     d.defLaps = std::atoi(XmlInner(s, "Laps").c_str());
     std::string dv = XmlInner(s, "DefaultVehicle");
     if (!dv.empty()) { d.vehicles.erase(std::remove(d.vehicles.begin(), d.vehicles.end(), dv), d.vehicles.end()); d.vehicles.insert(d.vehicles.begin(), dv); }
     for (const std::string &v : XmlAll(XmlInner(s, "TransformVehicles"), "VehicleHash")) d.tfVehicles.push_back(v);
     if (withProps) for (const std::string &c : XmlAll(XmlInner(s, "CheckpointData"), "Cp")) d.ext.push_back(RaceCpKind(c));
+    RaceFixVehicles(d);
     d.trigger = XmlVec(XmlInner(s, "Trigger"));
     for (const std::string &t : XmlAll(XmlInner(s, "Transforms"), "Transform")) {
         std::string m = XmlInner(t, "VehicleHash"), c = XmlInner(t, "Checkpoint");
@@ -187,6 +227,7 @@ static bool LoadRaceFile(const std::string &file, RaceDef &d, bool withProps) {
             rp.speed = std::atoi(XmlInner(p, "Speed").c_str());
             d.props.push_back(rp);
         }
+    if (withProps) RacePropsShort(s, d.props);
     return !d.cps.empty() && !d.grid.empty();
 }
 static void RefreshRaceList() {
@@ -201,8 +242,10 @@ static void RefreshRaceList() {
         do {
             RaceDef d;
             if (!LoadRaceFile(sub + Narrow(fd.cFileName), d, false)) continue;
+            const Vec3 &g0 = d.grid[0].first;   // inside the arena (Buzzer Beater I-III): Arena War has that mode, a race would start in the void
+            if (std::fabs(g0.x - 2800.f) < 400.f && std::fabs(g0.y + 3800.f) < 400.f && g0.z > 90.f) continue;
             if (*sub) { if (d.type.empty()) d.type = "Race"; rockstar.insert(d.name); }
-            else { d.type.clear(); if (rockstar.count(d.name)) continue; }   // Rockstar's own version wins
+            else { d.type.clear(); if (d.author.empty() && rockstar.count(d.name)) continue; }   // Rockstar's own version wins
             g_raceList.push_back(d);
         } while (FindNextFileW(h, &fd));
         FindClose(h);
@@ -304,22 +347,23 @@ static void RaceShowCheckpoint() {
         N(N_SET_BLIP_ALPHA, g_race.blip2, 150);
     }
 }
-static void RaceSpawnProps() {
+static void PropsStand(const std::vector<RaceProp> &props, std::vector<int> &objs, std::vector<std::pair<int, int>> *pads) {
     int made = 0;
-    for (const RaceProp &p : g_race.def.props) {
+    for (const RaceProp &p : props) {
         if (!LoadModel(p.hash)) continue;
-        int o = N<int>(N_CREATE_OBJECT_NO_OFFSET, p.hash, p.pos.x, p.pos.y, p.pos.z, 0, 1, 0);
+        int o = N<int>(N_CREATE_OBJECT_NO_OFFSET, p.hash, p.pos.x, p.pos.y, p.pos.z, 0, 1, p.dyn ? 1 : 0);
         if (!o) continue;
         N(N_SET_ENTITY_ROTATION, o, p.rot.x, p.rot.y, p.rot.z, 2, 1);
         if (p.tex >= 0) N(N_SET_OBJECT_TINT_INDEX, o, p.tex);
         if (!p.dyn) N(N_FREEZE_ENTITY_POSITION, o, 1);
         N(N_SET_ENTITY_LOD_DIST, o, 3000);
-        g_race.props.push_back(o);
-        if (p.speed) g_race.pads.push_back({o, p.speed});
+        objs.push_back(o);
+        if (p.speed && pads) pads->push_back({o, p.speed});
         if (++made % 25 == 0) Wait(0);
     }
-    for (const RaceProp &p : g_race.def.props) N(N_SET_MODEL_AS_NO_LONGER_NEEDED, p.hash);
+    for (const RaceProp &p : props) N(N_SET_MODEL_AS_NO_LONGER_NEEDED, p.hash);
 }
+static void RaceSpawnProps() { PropsStand(g_race.def.props, g_race.props, &g_race.pads); }
 static int RaceVehicleAt(const Vec3 &p, float h) {
     uint32_t m = ModelHash(g_race.vehicle);
     if (!LoadModel(m)) { m = Joaat("elegy"); if (!LoadModel(m)) return 0; }
@@ -334,6 +378,14 @@ static int RaceVehicleAt(const Vec3 &p, float h) {
     return v;
 }
 static bool RaceAirClass(int v) { int cls = N<int>(N_GET_VEHICLE_CLASS, v); return cls == 15 || cls == 16; }
+// off the grid (or back at a checkpoint) in the air: flying, with the gear up, not falling
+static void RaceAirGo(int v, float speed) {
+    int cls = N<int>(N_GET_VEHICLE_CLASS, v);
+    N(N_SET_VEHICLE_ENGINE_ON, v, 1, 1, 0);
+    if (cls == 15) N(N_SET_HELI_BLADES_FULL_SPEED, v);
+    if (N<float>(N_GET_ENTITY_HEIGHT_ABOVE_GROUND, v) < 8.f) return;   // from a runway or a pad: as it stands
+    if (cls == 16) { N(N_CONTROL_LANDING_GEAR, v, 3); N(N_SET_VEHICLE_FORWARD_SPEED, v, speed); }
+}
 static void RaceTransform(const std::string &model) {   // into the new vehicle at the same place, heading and speed
     RaceRun &r = g_race;
     int old = r.veh, me = Me();
@@ -366,6 +418,7 @@ static void RaceTransform(const std::string &model) {   // into the new vehicle 
 static std::string RacePbKey(const RaceRun &r) { return "@racepb|" + r.def.file + "|" + std::to_string(r.def.laps ? r.laps : 1); }
 static int RacePb(const RaceRun &r) { auto it = g_cust.find(RacePbKey(r)); return it == g_cust.end() ? 0 : it->second; }
 static void RaceRecord(RaceRun &r) {   // finished: a new personal best? (the end screen says so, by how much)
+    if (g_jobTest) return;
     if (r.pb && r.finishMs < r.pb) g_celPbBy = r.pb - r.finishMs;
     if (!r.pb || r.finishMs < r.pb) { g_cust[RacePbKey(r)] = r.finishMs; Log("race: personal best %s (was %s)", RaceTime(r.finishMs).c_str(), r.pb ? RaceTime(r.pb).c_str() : "none"); }
     std::string lk = "@racelap|" + r.def.file;
@@ -401,6 +454,8 @@ static void RaceOptsFrame(RaceRun &r) {
     }
 }
 static void RaceCleanup() {
+    N(N_SET_POLICE_IGNORE_PLAYER, Player(), 0);
+    if (LO().setRespawnPoint) LO().setRespawnPoint(0, 0, 0, 0, 0);
     RaceWorldRestore(g_race);
     RaceClearMarkers();
     N(N_ANIMPOSTFX_STOP_ALL);
@@ -450,7 +505,7 @@ static void RaceBegin(int startsInMs) {
     r.veh = RaceVehicleAt(gp, g.second);
     if (r.veh) {
         r.air = RaceAirClass(r.veh);
-        if (!r.air) N(N_FREEZE_ENTITY_POSITION, r.veh, 1);   // aircraft are held by the countdown only
+        N(N_FREEZE_ENTITY_POSITION, r.veh, 1);   // aircraft too: they fell and blew up before the GO
     }
     N(N_SET_PLAYER_WANTED_LEVEL, Player(), 0, 0); N(N_SET_PLAYER_WANTED_LEVEL_NOW, Player(), 0);
     N(N_SET_GAMEPLAY_CAM_RELATIVE_HEADING, 0.f);
@@ -529,11 +584,27 @@ static void RaceFollowJob() {
 static void RaceBar(int row, const std::string &label, const std::string &value, bool big = false) {
     static bool asked = false;
     if (!asked) { N(N_REQUEST_STREAMED_TEXTURE_DICT, "timerbars", 1); asked = true; }
+    if (!row) for (int c = 6; c <= 9; ++c) N(N_HIDE_HUD_COMPONENT_THIS_FRAME, c);   // the vehicle, area and street names would be written over the bars
     float y = 0.885f - row * 0.0399f;
     if (NB(N<int>(N_HAS_STREAMED_TEXTURE_DICT_LOADED, "timerbars"))) N(N_DRAW_SPRITE, "timerbars", "all_black_bg", 0.918f, y, 0.165f, 0.0355f, 0.f, 255, 255, 255, 160, 0, 0);
     else Rect(0.918f, y, 0.165f, 0.0355f, 0, 0, 0, 140);
     Text(label, 0.80f, y - 0.0115f, 0.288f, 0, 240, 240, 240, 255, 2, 0.905f);
     Text(value, 0.80f, y - (big ? 0.0205f : 0.0165f), big ? 0.55f : 0.43f, 0, 255, 255, 255, 255, 2, 0.993f);
+}
+// the same bar with a meter in place of the value (Online's progress timer bars)
+static void MeterBar(int row, const std::string &label, float frac, int r, int g, int b) {
+    RaceBar(row, label, "");
+    const float y = 0.885f - row * 0.0399f, x = 0.916f, w = 0.077f, h = 0.012f;
+    frac = std::max(0.f, std::min(1.f, frac));
+    Rect(x + w / 2, y, w, h, r / 3, g / 3, b / 3, 255);
+    Rect(x + w * frac / 2, y, w * frac, h, r, g, b, 255);
+}
+// outside the play area: Online's objective text with the seconds left in a red bar
+static void OutOfArea(const std::string &where, int left) {
+    static int at = 0;
+    if (Now() - at > 900) { at = Now(); Subtitle(where, 1100); }
+    char b[16]; std::snprintf(b, sizeof b, "00:%02d", std::max(0, left));
+    RaceBar(5, "~r~LEAVING AREA", std::string("~r~") + b, true);
 }
 static void RaceHud() {
     RaceRun &r = g_race;
@@ -631,12 +702,13 @@ static void RaceRespawn() {
     r.veh = RaceVehicleAt(p, h);   // the current vehicle: after a transform, the transformed one
     if (r.veh) {
         r.air = RaceAirClass(r.veh);
-        int cls = N<int>(N_GET_VEHICLE_CLASS, r.veh);
-        if (cls == 15) N(N_SET_HELI_BLADES_FULL_SPEED, r.veh);
-        if (cls == 16) N(N_CONTROL_LANDING_GEAR, r.veh, 3);
-        N(N_SET_VEHICLE_FORWARD_SPEED, r.veh, r.air ? 30.f : 10.f);
+        if (r.air) RaceAirGo(r.veh, 55.f); else N(N_SET_VEHICLE_FORWARD_SPEED, r.veh, 10.f);
     }
     N(N_DO_SCREEN_FADE_IN, 300);
+}
+static void NoCops() {   // jobs between players have no police, as in Online (a race over the airport got you arrested)
+    N(N_SET_POLICE_IGNORE_PLAYER, Player(), 1);
+    if (N<int>(N_GET_PLAYER_WANTED_LEVEL, Player()) > 0) { N(N_SET_PLAYER_WANTED_LEVEL, Player(), 0, 0); N(N_SET_PLAYER_WANTED_LEVEL_NOW, Player(), 0); }
 }
 static void CreatorTick();
 static bool CreatorOn();
@@ -651,19 +723,35 @@ static void RaceTick() {
         Notify("The race was cancelled."); RaceCleanup(); return;
     }
     if (r.phase != RP_RESULTS) RaceOptsFrame(r);
+    NoCops();
     if (r.phase == RP_COUNTDOWN) {
         int left = r.startAt - Now();
         N(N_DISABLE_CONTROL_ACTION, 0, 75, 1);
         RaceCountdownDraw(left);
         RaceHud();
         if (left <= 0) {
-            if (Exists(r.veh)) { N(N_FREEZE_ENTITY_POSITION, r.veh, 0); N(N_SET_VEHICLE_ENGINE_ON, r.veh, 1, 1, 0); }
+            if (Exists(r.veh)) {
+                N(N_FREEZE_ENTITY_POSITION, r.veh, 0); N(N_SET_VEHICLE_ENGINE_ON, r.veh, 1, 1, 0);
+                if (r.air) RaceAirGo(r.veh, 55.f);
+            }
             r.phase = RP_RACING;
             r.lastCpAt = Now();
         }
         return;
     }
     if (r.phase == RP_RACING) {
+        if (LO().setRespawnPoint && Now() > r.spawnAt) {   // killed: not at a hospital or at home
+            Vec3 p = r.cp > 0 ? RaceCp(r.cp - 1) : r.def.grid[0].first;
+            LO().setRespawnPoint(p.x, p.y, p.z + 0.5f, 0.f, 8000); r.spawnAt = Now() + 3000;
+        }
+        if (Dead(me)) { r.died = true; r.aliveAt = 0; RaceHud(); return; }
+        if (r.died) {   // LocalOnline stands you at the respawn point first (behind its fade): then into the vehicle
+            if (!r.aliveAt) r.aliveAt = Now();
+            N(N_SET_ENTITY_INVINCIBLE, me, 1, 0);   // the point may be in the air
+            RaceHud();
+            if (Now() - r.aliveAt < 1500 || (NB(N<int>(N_IS_SCREEN_FADED_OUT)) && Now() - r.aliveAt < 6000) || (InAnyVehicle() && Now() - r.aliveAt < 4000)) return;
+            r.died = false; N(N_SET_ENTITY_INVINCIBLE, me, 0, 0); RaceRespawn(); return;
+        }
         RaceCountdownDraw(r.startAt - Now());
         N(N_DISABLE_CONTROL_ACTION, 0, 75, 1);   // F/Y: hold to respawn instead of getting out
         RacePadsTick();
@@ -701,7 +789,7 @@ static void RaceTick() {
         if (NB(N<int>(N_IS_DISABLED_CONTROL_PRESSED, 0, 75))) {
             if (!r.respawnHold) r.respawnHold = Now();
             int held = Now() - r.respawnHold;
-            Rect(0.5f, 0.8f, 0.12f * std::min(1.f, held / 1000.f), 0.01f, 240, 200, 80, 220);
+            MeterBar(5, "RESPAWNING", held / 1000.f, 240, 200, 80);
             if (held > 1000) { r.respawnHold = 0; RaceRespawn(); }
         } else r.respawnHold = 0;
         if (Exists(r.veh) && (Dead(r.veh) || !NB(N<int>(N_IS_VEHICLE_DRIVEABLE, r.veh, 0)))) Help("Hold ~INPUT_VEH_EXIT~ to respawn.");
@@ -711,6 +799,7 @@ static void RaceTick() {
     }
     if (r.phase == RP_FINISHED) {
         RaceHud();
+        if (g_jobTest) { if (Now() > r.resultsUntil - 4500) { g_jobTestOk = true; RaceCleanup(); } return; }
         if (r.online) {
             std::vector<RaceStanding> st = RaceStandings();
             bool all = !st.empty();
@@ -720,7 +809,7 @@ static void RaceTick() {
                 LO().jobUpdate(COOP_PASSED, r.total, t.x, t.y, t.z, "");
                 r.phase = RP_RESULTS; r.resultsUntil = Now() + 10000;
             } else if (!r.host && g_coop.status >= COOP_PASSED) { r.phase = RP_RESULTS; r.resultsUntil = Now() + 10000; }
-            else Text(r.host ? "Waiting for the other racers..." : "Waiting for the race to end...", 0.5f, 0.9f, 0.4f, 4, 255, 255, 255, 230, 0, 1.f, true);
+            else Spinner(r.host ? "Waiting for other players to finish" : "Waiting for the race to end");
         } else { r.phase = RP_RESULTS; }
         if (r.phase == RP_RESULTS) {
             int count = 1, pos = MyRacePosition(&count);
@@ -754,23 +843,8 @@ static void RaceTick() {
 }
 
 
-// ---------------------------------------------------------------- Race Creator (stunt tracks -> races)
-// Map Editor / Menyoo track files (props only, e.g. alloc8or's 129 GTA Online stunt race maps) in
-// GoriOnline\Tracks: load one, drive it, drop checkpoints with E, set the grid, save it as a race.
-enum { RM_TRACKS = 216, RM_CREATOR };
-struct CreatorState {
-    bool on = false, laps = true;
-    std::string track;                 // file name in Tracks
-    std::vector<RaceProp> props;
-    std::vector<int> objs, marks;
-    std::vector<Vec3> cps;
-    std::vector<std::pair<Vec3, float>> grid;
-    std::map<int, std::string> transforms;   // checkpoint index -> vehicle
-    int pendingTransform = -1;               // TRANSFORM_VEHICLES index for the next checkpoint dropped
-    Vec3 back{}; float backH = 0.f;
-};
-static CreatorState g_cr;
-static bool CreatorOn() { return g_cr.on; }
+// ---------------------------------------------------------------- stunt tracks, for the Creator (JobCreator.inc)
+// Map Editor / Menyoo track files (props only, e.g. alloc8or's 129 GTA Online stunt race maps) in GoriOnline\Tracks.
 static std::vector<std::string> g_trackList;
 static std::vector<std::string> ListUtf8(const std::string &pattern) {   // file names (UTF-8) matching a pattern
     std::vector<std::string> out;
@@ -801,136 +875,10 @@ static bool LoadTrack(const std::string &file, std::vector<RaceProp> &props, Vec
     if (start.x == 0.f && start.y == 0.f && !props.empty()) start = V3(props[0].pos.x, props[0].pos.y, props[0].pos.z + 3.f);
     return !props.empty();
 }
-static void CreatorMarks() {
-    for (int &m : g_cr.marks) N(N_DELETE_CHECKPOINT, m);
-    g_cr.marks.clear();
-    for (size_t i = 0; i < g_cr.cps.size(); ++i) {
-        Vec3 p = g_cr.cps[i], nx = i + 1 < g_cr.cps.size() ? g_cr.cps[i + 1] : p;
-        bool tf = g_cr.transforms.count((int)i) != 0;
-        g_cr.marks.push_back(N<int>(N_CREATE_CHECKPOINT, i + 1 == g_cr.cps.size() ? 4 : 1, p.x, p.y, p.z - 1.f, nx.x, nx.y, nx.z, 12.f,
-                                    tf ? 180 : 93, tf ? 110 : 182, tf ? 255 : 229, 120, 0));
-    }
-}
-static void CreatorStart(const std::string &file) {
-    if (g_race.phase != RP_NONE || g_mActive) { Notify("~r~Finish your race or job first."); return; }
-    CreatorState c;
-    Vec3 st; float h = 0.f;
-    if (file.empty()) {   // a race anywhere on the map: no track props, it starts where you are
-        int e = InAnyVehicle() ? MyVehicle() : Me();
-        st = Pos(e); st.z -= 1.f; h = N<float>(N_GET_ENTITY_HEADING, e);
-        for (int n = 1; n < 1000; ++n) {
-            std::string name = "My Race " + std::to_string(n) + ".xml", s;
-            if (!ReadUtf8File(g_dir + "GoriOnline\\Races\\" + name, s)) { c.track = name; break; }
-        }
-    } else if (!LoadTrack(file, c.props, st, h)) { Notify("~r~This track could not be loaded."); return; }
-    c.on = true; if (!file.empty()) c.track = file;
-    c.back = Pos(Me()); c.backH = N<float>(N_GET_ENTITY_HEADING, Me());
-    N(N_DO_SCREEN_FADE_OUT, 400); Wait(450);
-    int mover = InAnyVehicle() ? MyVehicle() : Me();
-    N(N_SET_ENTITY_COORDS, mover, st.x, st.y, st.z + 1.f, 0, 0, 0, 0);
-    N(N_SET_ENTITY_HEADING, mover, h);
-    N(N_REQUEST_COLLISION_AT_COORD, st.x, st.y, st.z);
-    g_cr = c;
-    // the props, like a race's (RaceSpawnProps works on g_race)
-    int made = 0;
-    for (const RaceProp &p : g_cr.props) {
-        if (!LoadModel(p.hash)) continue;
-        int o = N<int>(N_CREATE_OBJECT_NO_OFFSET, p.hash, p.pos.x, p.pos.y, p.pos.z, 0, 1, 0);
-        if (!o) continue;
-        N(N_SET_ENTITY_ROTATION, o, p.rot.x, p.rot.y, p.rot.z, 2, 1);
-        if (!p.dyn) N(N_FREEZE_ENTITY_POSITION, o, 1);
-        N(N_SET_ENTITY_LOD_DIST, o, 3000);
-        g_cr.objs.push_back(o);
-        if (++made % 25 == 0) Wait(0);
-    }
-    for (int i = 0; i < 40 && !NB(N<int>(N_HAS_COLLISION_LOADED_AROUND_ENTITY, mover)); ++i) Wait(50);
-    N(N_DO_SCREEN_FADE_IN, 500);
-    Notify("~b~Race Creator:~s~ drive the track. ~b~E~s~ (D-pad right) drops a checkpoint. Set the grid and save from ~b~Races > Race Creator~s~.");
-    Log("creator: %s, %d props", file.c_str(), (int)g_cr.objs.size());
-}
-static void CreatorStop() {
-    for (int &m : g_cr.marks) N(N_DELETE_CHECKPOINT, m);
-    N(N_DO_SCREEN_FADE_OUT, 400); Wait(450);
-    for (int &o : g_cr.objs) DeleteEntity(o);
-    Teleport(g_cr.back.x, g_cr.back.y, g_cr.back.z, g_cr.backH);
-    N(N_DO_SCREEN_FADE_IN, 500);
-    g_cr = CreatorState();
-}
-static void CreatorSetGrid() {   // 8 places behind the car, two columns, like a race grid
-    int v = MyVehicle();
-    int e = v ? v : Me();
-    g_cr.grid.clear();
-    float h = N<float>(N_GET_ENTITY_HEADING, e);
-    for (int i = 0; i < 8; ++i) {
-        float side = i % 2 ? 2.5f : -2.5f, back = -7.f * (i / 2);
-        Vec3 p = N<Vec3>(N_GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS, e, side, back, 0.f);
-        g_cr.grid.push_back({p, h});
-    }
-    Notify("Start grid set (8 places).");
-}
 static std::string XmlNum(float v) { char b[32]; std::snprintf(b, sizeof b, "%.4f", v); return b; }
 static std::string XmlVecOut(const char *tag, const Vec3 &p, const char *ind) {
     return std::string(ind) + "<" + tag + ">\n" + ind + "  <X>" + XmlNum(p.x) + "</X>\n" + ind + "  <Y>" + XmlNum(p.y) + "</Y>\n" + ind + "  <Z>" + XmlNum(p.z) + "</Z>\n" + ind + "</" + tag + ">\n";
 }
-static void CreatorSave() {
-    if (g_cr.cps.size() < 2) { Notify("~r~Drop at least 2 checkpoints first."); return; }
-    if (g_cr.grid.empty()) { Notify("~r~Set the start grid first."); return; }
-    std::string name = g_cr.track.substr(0, g_cr.track.size() - 4);
-    std::string veh = MyVehicle() ? ModelNameOf(MyVehicle()) : "elegy";
-    std::string x = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Race xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">\n  <Checkpoints>\n";
-    for (const Vec3 &c : g_cr.cps) x += XmlVecOut("Vector3", c, "    ");
-    x += "  </Checkpoints>\n  <SpawnPoints>\n";
-    for (auto &g : g_cr.grid) x += "    <SpawnPoint>\n" + XmlVecOut("Position", g.first, "      ") + "      <Heading>" + XmlNum(g.second) + "</Heading>\n    </SpawnPoint>\n";
-    x += "  </SpawnPoints>\n  <AvailableVehicles>\n    <VehicleHash>" + veh + "</VehicleHash>\n  </AvailableVehicles>\n";
-    x += std::string("  <LapsAvailable>") + (g_cr.laps ? "true" : "false") + "</LapsAvailable>\n  <DecorativeProps>\n";
-    for (const RaceProp &p : g_cr.props)
-        x += "    <SavedProp>\n" + XmlVecOut("Position", p.pos, "      ") + XmlVecOut("Rotation", p.rot, "      ") + "      <Hash>" + std::to_string((int32_t)p.hash) +
-             "</Hash>\n      <Dynamic>" + (p.dyn ? "true" : "false") + "</Dynamic>\n    </SavedProp>\n";
-    x += "  </DecorativeProps>\n";
-    if (!g_cr.transforms.empty()) {
-        x += "  <Transforms>\n";
-        for (auto &t : g_cr.transforms)
-            x += "    <Transform>\n      <Checkpoint>" + std::to_string(t.first) + "</Checkpoint>\n      <VehicleHash>" + t.second + "</VehicleHash>\n    </Transform>\n";
-        x += "  </Transforms>\n";
-    }
-    std::string desc = !g_cr.transforms.empty() ? "Transform race made in Gori's Race Creator" : g_cr.props.empty() ? "Made in Gori's Race Creator"
-                                                                                                                  : "Stunt track, checkpoints made in Gori's Race Creator";
-    x += XmlVecOut("Trigger", g_cr.grid[0].first, "  ") + "  <Name>" + name + "</Name>\n  <Description>" + desc + "</Description>\n</Race>\n";
-    std::string path = g_dir + "GoriOnline\\Races\\" + name + ".xml";
-    if (!WriteUtf8File(path, x)) { Notify("~r~Could not save the race."); return; }
-    g_raceListAt = -100000; g_wjobsAt = -100000;
-    for (int &b : g_wjobBlips) RemoveBlip(b);   // the map's jobs again, with the new race (WorldJobs.inc)
-    g_wjobBlips.clear();
-    Notify("~g~Race saved:~s~ " + name + " (" + std::to_string(g_cr.cps.size()) + " checkpoints). It is in ~b~Races~s~ now.");
-    Log("creator: saved %s (%d cps, %d props, %d transforms, %s)", path.c_str(), (int)g_cr.cps.size(), (int)g_cr.props.size(), (int)g_cr.transforms.size(), veh.c_str());
-}
-static void CreatorDrop(const Vec3 &p) {   // a checkpoint here; a pending transform goes with it
-    if (g_cr.pendingTransform >= 0) {
-        g_cr.transforms[(int)g_cr.cps.size()] = TRANSFORM_VEHICLES[g_cr.pendingTransform];
-        Notify("Checkpoint " + std::to_string(g_cr.cps.size() + 1) + " transforms into ~p~" + TRANSFORM_VEHICLES[g_cr.pendingTransform] + "~s~.");
-        g_cr.pendingTransform = -1;
-    }
-    g_cr.cps.push_back(p);
-    Sound("CHECKPOINT_NORMAL", "HUD_MINI_GAME_SOUNDSET");
-    CreatorMarks();
-}
-static void CreatorTick() {
-    if (!g_cr.on) return;
-    for (size_t i = 0; i < g_cr.cps.size(); ++i) {
-        auto tf = g_cr.transforms.find((int)i);
-        Text3D(V3(g_cr.cps[i].x, g_cr.cps[i].y, g_cr.cps[i].z + 2.f), std::to_string(i + 1) + (tf == g_cr.transforms.end() ? "" : " > " + tf->second));
-    }
-    for (size_t i = 0; i < g_cr.grid.size(); ++i) Marker(g_cr.grid[i].first, 93, 182, 229);
-    if (g_menuOpen) return;
-    Text("RACE CREATOR  " + std::to_string(g_cr.cps.size()) + " checkpoints" + (g_cr.grid.empty() ? "  (no grid yet)" : ""), 0.5f, 0.03f, 0.45f, 4, 93, 182, 229, 255, 0, 1.f, true);
-    if (JustPressed(51)) {
-        Vec3 p = Pos(InAnyVehicle() ? MyVehicle() : Me());
-        if (!g_cr.cps.empty() && Dist(p, g_cr.cps.back()) < 15.f) { Notify("Too close to the last checkpoint."); return; }
-        CreatorDrop(p);
-        return;
-    }
-}
-
 // ---- menus
 static bool RacesMenu(const Frame &f, std::string &title, std::string &sub, std::vector<Item> &items) {
     switch ((int)f.id) {
@@ -958,8 +906,6 @@ static bool RacesMenu(const Frame &f, std::string &title, std::string &sub, std:
         }
         if (community) items.push_back({"Community Races", std::to_string(community) + " >", "Races from GoriOnline\\Races: Community Races files and the ones you made.", [] { Open((MenuId)RM_RTYPE, -1); }});
         if (items.empty()) items.push_back({"No races installed", "", "Put Community Races .xml files in GoriOnline\\Races next to GTA5.exe.", nullptr});
-        items.insert(items.begin(), {"Race Creator", g_cr.on ? "On >" : ">", "Turn a stunt track (GoriOnline\\Tracks) into a race: drive it and drop the checkpoints.",
-                                     [] { Open((MenuId)(g_cr.on ? RM_CREATOR : RM_TRACKS)); }});
         return true;
     }
     case RM_RTYPE: {
@@ -975,33 +921,6 @@ static bool RacesMenu(const Frame &f, std::string &title, std::string &sub, std:
         }
         return true;
     }
-    case RM_TRACKS: {
-        title = "Race Creator"; sub = "STUNT TRACKS";
-        g_trackList = ListUtf8(g_dir + "GoriOnline\\Tracks\\*.xml");
-        for (const std::string &t : g_trackList) {
-            std::string file = t;
-            items.push_back({t.substr(0, t.size() - 4), "", "Load this track and start placing checkpoints.", [file] { CloseMenu(); CreatorStart(file); }});
-        }
-        items.insert(items.begin(), {"New Race Here (no track)", "", "Make a race anywhere on the map: it starts where you are. Good for Transform races.",
-                                     [] { CloseMenu(); CreatorStart(""); }});
-        return true;
-    }
-    case RM_CREATOR: {
-        title = "Race Creator"; sub = "CREATING";
-        if (!g_cr.on) { g_stack.pop_back(); return true; }
-        items.push_back({"Drop Checkpoint Here", std::to_string(g_cr.cps.size()), "Also with E (D-pad right) while driving.", [] {
-            CreatorDrop(Pos(InAnyVehicle() ? MyVehicle() : Me())); }});
-        items.push_back({"Transform At Next Checkpoint", std::string("< ") + (g_cr.pendingTransform < 0 ? "None" : TRANSFORM_VEHICLES[g_cr.pendingTransform]) + " >",
-                         "The next checkpoint you drop turns the racers into this vehicle (a Transform race). Drive the new vehicle from there on.",
-                         [] { g_cr.pendingTransform = g_cr.pendingTransform + 1 >= NTRANSFORM_VEHICLES ? -1 : g_cr.pendingTransform + 1; }});
-        items.push_back({"Undo Last Checkpoint", "", "", [] {
-            if (!g_cr.cps.empty()) { g_cr.cps.pop_back(); g_cr.transforms.erase((int)g_cr.cps.size()); CreatorMarks(); } }});
-        items.push_back({"Set Start Grid Here", g_cr.grid.empty() ? "" : "Set", "Stop where the race starts, facing the way to go.", [] { CreatorSetGrid(); }});
-        items.push_back({"Laps", g_cr.laps ? "< Allowed >" : "< Sprint >", "A circuit (laps) or a point-to-point race.", [] { g_cr.laps = !g_cr.laps; }});
-        items.push_back({"Save Race", "", "Saved in GoriOnline\\Races with the track's props. The race vehicle is the one you are in now: save from the start vehicle.", [] { CreatorSave(); }});
-        items.push_back({"Exit Creator", "", "Remove the track and go back.", [] { CloseMenu(); CreatorStop(); }});
-        return true;
-    }
     case RM_RACE: {
         if (f.param < 0 || f.param >= (int)g_raceList.size()) { g_stack.pop_back(); return true; }
         const RaceDef &d = g_raceList[f.param];
@@ -1009,7 +928,8 @@ static bool RacesMenu(const Frame &f, std::string &title, std::string &sub, std:
         std::string file = d.file;
         int laps = d.laps ? g_raceSelLaps : 1;
         bool transform = !d.transforms.empty();
-        if (transform) g_raceSelClass = 0;   // a transform race decides its own vehicles
+        bool own = transform || RaceOwnClass(d);
+        if (own) g_raceSelClass = 0;   // a transform race decides its own vehicles, and so does one for aircraft or boats
         g_raceSelClass %= NRACE_CLASSES;
         std::vector<std::string> vehs;
         if (g_raceSelClass == 0) vehs = d.vehicles;
@@ -1019,7 +939,7 @@ static bool RacesMenu(const Frame &f, std::string &title, std::string &sub, std:
         std::string veh = vehs[g_raceSelVeh];
         if (transform) items.push_back({"Transform Race", std::to_string(d.transforms.size()) + " transforms", "Purple checkpoints change your vehicle.", nullptr});
         if (d.laps) items.push_back({"Laps", "< " + std::to_string(laps) + " >", "Select to change.", [] { g_raceSelLaps = g_raceSelLaps % 10 + 1; }});
-        if (!transform)
+        if (!own)
             items.push_back({"Vehicle Class", std::string("< ") + RACE_CLASSES[g_raceSelClass].name + " >", RACE_CLASSES[g_raceSelClass].desc,
                              [] { g_raceSelClass = (g_raceSelClass + 1) % NRACE_CLASSES; g_raceSelVeh = 0; }});
         items.push_back({transform ? "Start Vehicle" : "Vehicle", "< " + RaceVehLabel(veh) + " >", "Select to change.", [] { ++g_raceSelVeh; }});

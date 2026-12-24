@@ -31,7 +31,7 @@ The server never needs GTA. The BC-250 is never the server, except for throwaway
 | `shared/protocol` | header-only C++ (wire format v1) | compiled into both sides | done, unit-tested |
 | `shared/common` | C++: character model + validation, JSON, TOML, log | both sides | done, unit-tested |
 | `tools/netprobe` | C++, ENet | Windows + Linux (native) | done: fake client for LAN/load tests |
-| `godeye/*` | TypeScript (Node 24, no packages) + WebSocket; canvas 2D map, later Three.js | Windows | **Phase 9 done** (2D map) |
+| `godeye/*` | Rust (hyper, tokio) + WebSocket; canvas 2D map and three.js 3D map | Windows | **Phase 9 done** (2D map) |
 | `tools/godeye-map` | C# + CodeWalker | any PC with GTA V | makes GodEye's map data from the local game files |
 
 ### Why one language (C++) for the client, server and protocol
@@ -39,7 +39,7 @@ The server never needs GTA. The BC-250 is never the server, except for throwaway
 - The client **must** be native C++. SHVDN/.NET does not run in the BC-250's Proton prefix (see [decisions.md](decisions.md)).
 - Writing the server in the same language lets both sides compile **the same** `protocol.h` and `character.cpp` (validation). There is no schema drift and no second implementation of the binary format to keep in sync.
 - Same toolchain: one `build.sh` builds tests, client and server. Nothing new needs installing on Windows (no Visual Studio, no Rust).
-- GodEye is a separate process (Node/TS). It talks to the game server over a local admin API, never to GTA. The protocol docs plus JSON schemas in `shared/schemas` are its contract.
+- GodEye is a separate process (Rust, `godeye/server`). It talks to the game server over a local admin API, never to GTA. The protocol docs plus JSON schemas in `shared/schemas` are its contract.
 
 ## Process boundaries and trust
 
@@ -76,7 +76,7 @@ server/database     schema.sql (Phase 2)
 shared/protocol     wire.h, protocol.h  (v1)
 shared/common       character, json, toml, log
 shared/schemas      JSON schema of the character profile (for GodEye/tools)
-godeye/             GodEye backend (Node) + web app; data/map.json is generated locally
+godeye/             GodEye server and launcher (Rust) + web app; data/map.json is generated locally
 tools/godeye-map    GodEye map data generator (C#, CodeWalker)
 tools/audit         Phase 0 audit scripts (Windows + BC-250)
 tools/netprobe      network test client

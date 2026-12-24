@@ -277,6 +277,9 @@ bool Desired(Vec3 &pos, Vec3 &look, float &fov, int now) {
         default: return false;
     }
     if (small && g_cam.mode != kCamHeli) pos = Add(t, Mul(Vec3{pos.x - t.x, pos.y - t.y, pos.z - t.z}, 0.45f));   // an RC car is tiny
+    // outside too (2026-12-24: the drone sat inside the Legion Square tower and showed only its wall): never behind a
+    // wall. The helicopter is high enough, and pulled in it would drop onto the roofs
+    if (g_cam.mode != kCamHeli) pos = Unblocked(Add(t, Mul(up, small ? 0.4f : 0.9f)), pos, ped);
     return true;
 }
 

@@ -96,6 +96,51 @@ static void LscItems(std::vector<Item> &items) {   // added on top of the Vehicl
 }
 
 // ---- Ammu-Nation
+// the weapon being looked at, turning in front of the camera, and its four bars under the menu, as in Online's shop
+static uint32_t g_ammuShow = 0; static int g_ammuObj = 0; static uint32_t g_ammuObjOf = 0; static float g_ammuSize = 1.f;
+static bool AmmuLooking() { return g_menuOpen && !g_stack.empty() && (int)g_stack.back().id == SH_AMMUCAT && g_ammuShow; }
+static void AmmuShowTick() {
+    if (!AmmuLooking()) { if (g_ammuObj) DeleteEntity(g_ammuObj); g_ammuObj = 0; g_ammuObjOf = g_ammuShow = 0; return; }
+    if (g_ammuObjOf != g_ammuShow) {
+        if (g_ammuObj) DeleteEntity(g_ammuObj);
+        g_ammuObj = 0;
+        N(N_REQUEST_WEAPON_ASSET, g_ammuShow, 31, 0);
+        if (!NB(N<int>(N_HAS_WEAPON_ASSET_LOADED, g_ammuShow))) return;
+        Vec3 p = Pos(Me());
+        g_ammuObj = N<int>(N_CREATE_WEAPON_OBJECT, g_ammuShow, 1, p.x, p.y, p.z + 2.f, 1, 1.f, 0, 0, 0);
+        g_ammuObjOf = g_ammuShow;
+        if (g_ammuObj) {
+            Vec3 mn{}, mx{}; N(N_GET_MODEL_DIMENSIONS, N<uint32_t>(N_GET_ENTITY_MODEL, g_ammuObj), &mn, &mx);
+            g_ammuSize = std::max(0.2f, std::min(1.4f, std::max(mx.x - mn.x, std::max(mx.y - mn.y, mx.z - mn.z))));
+        }
+        if (g_ammuObj) { N(N_SET_ENTITY_COLLISION, g_ammuObj, 0, 0); N(N_FREEZE_ENTITY_POSITION, g_ammuObj, 1); }
+        N(N_REMOVE_WEAPON_ASSET, g_ammuShow);
+    }
+    if (!Exists(g_ammuObj)) return;
+    Vec3 c = N<Vec3>(N_GET_GAMEPLAY_CAM_COORD), a = N<Vec3>(N_GET_GAMEPLAY_CAM_ROT, 2);
+    float h = a.z * 0.0174533f, v = a.x * 0.0174533f, d = 0.45f + g_ammuSize * 1.05f, right = d * 0.27f;   // the same size on screen for a knife and a rocket launcher
+    Vec3 f = V3(-std::sin(h) * std::cos(v), std::cos(h) * std::cos(v), std::sin(v));
+    N(N_SET_ENTITY_COORDS_NO_OFFSET, g_ammuObj, c.x + f.x * d + std::cos(h) * right, c.y + f.y * d + std::sin(h) * right, c.z + f.z * d + 0.08f, 0, 0, 0);
+    N(N_SET_ENTITY_ROTATION, g_ammuObj, 0.f, 0.f, std::fmod(Now() / 25.f, 360.f), 2, 1);
+}
+static void AmmuStats(float left, float y, float w) {
+    if (!AmmuLooking()) return;
+    long long s[5] = {0};
+    if (!NB(N<int>(N_GET_WEAPON_HUD_STATS, g_ammuShow, s))) return;
+    static const struct { const char *name; int at; } B[] = {{"Damage", 0}, {"Fire Rate", 1}, {"Accuracy", 3}, {"Range", 4}};
+    const float rh = 0.0285f, h = 4 * rh + 0.01f;
+    y += 0.0035f;
+    Rect(left + w / 2, y + h / 2, w, h, 0, 0, 0, 190);
+    for (int i = 0; i < 4; ++i) {
+        float ry = y + 0.005f + rh * i, bx = left + 0.085f, bw = w - 0.092f, k = std::max(0.f, std::min(1.f, (int)s[B[i].at] / 100.f));
+        Text(B[i].name, left + 0.005f, ry + 0.001f, 0.31f, 0, 245, 245, 245, 255, 1);
+        for (int j = 0; j < 5; ++j) {   // five cells
+            float cw = bw / 5.f, x0 = bx + cw * j, fill = std::max(0.f, std::min(1.f, k * 5.f - j)), ww = cw - 0.0018f;
+            Rect(x0 + ww / 2, ry + 0.0135f, ww, 0.0075f, 90, 90, 90, 200);
+            if (fill > 0.f) Rect(x0 + ww * fill / 2, ry + 0.0135f, ww * fill, 0.0075f, 245, 245, 245, 255);
+        }
+    }
+}
 static void AmmuBuy(int i) {
     const AmmuWeapon &a = AMMU_WEAPONS[i];
     uint32_t w = Joaat(a.weapon);
@@ -136,9 +181,10 @@ static bool ShopsMenu(const Frame &f, std::string &title, std::string &sub, std:
             const AmmuWeapon &a = AMMU_WEAPONS[i];
             uint32_t w = Joaat(a.weapon);
             bool owned = NB(N<int>(N_HAS_PED_GOT_WEAPON, me, w, 0));
-            std::string right = !owned ? Money(a.price) : c == 7 ? "Owned" : a.rounds > 0 ? "Ammo " + Money(a.rounds) : "Owned";
-            std::string desc = !owned ? "Buy it." : c == 7 ? "You own it." : "Buy " + std::to_string(AmmoPack(w, c)) + (c == 9 || c == 10 ? "" : " rounds") + ".";
-            items.push_back({WeaponName(a.weapon), right, desc, [i] { AmmuBuy(i); }});
+            std::string right = !owned ? Money(a.price) : c == 7 ? "#gunclub" : a.rounds > 0 ? "Ammo " + Money(a.rounds) : "#gunclub";
+            std::string about = WeaponDesc(a.weapon);
+            std::string desc = !owned ? (about.empty() ? "Buy it." : about) : c == 7 ? "You own it." : "Buy " + std::to_string(AmmoPack(w, c)) + (c == 9 || c == 10 ? "" : " rounds") + ".";
+            items.push_back({WeaponName(a.weapon), right, desc, [i] { AmmuBuy(i); }, [w] { g_ammuShow = w; }});
         }
         if (items.empty()) items.push_back({"Nothing for sale", "", "", nullptr});
         return true;
@@ -146,12 +192,14 @@ static bool ShopsMenu(const Frame &f, std::string &title, std::string &sub, std:
     case SH_ARMOR: {
         title = "Armor"; sub = "AMMU-NATION";
         int cur = N<int>(N_GET_PED_ARMOUR, me);
-        for (auto &a : ARMORS) {
-            int price = a.price, value = a.armour;
-            items.push_back({a.name, cur >= value ? "Equipped" : Money(price), std::to_string(value) + "% armor.", [price, value] {
-                if (N<int>(N_GET_PED_ARMOUR, Me()) >= value) return;
+        for (int i = 0; i < 5; ++i) {   // worn at once if it is better than yours, else carried (10 of each at most)
+            bool full = g_armors[i] >= 10 && cur >= ARMORS[i].armour;
+            items.push_back({ARMORS[i].name, full ? "FULL" : Money(ARMORS[i].price), "You carry " + std::to_string(g_armors[i]) + " of 10. Wear them from the interaction menu.", [i, full] {
+                if (full) return;
                 PayWhat what("armor");
-                if (Pay(price)) { N(N_SET_PED_ARMOUR, Me(), value); Sound("PURCHASE", "HUD_LIQUOR_STORE_SOUNDSET"); }
+                if (!Pay(ARMORS[i].price)) return;
+                if (N<int>(N_GET_PED_ARMOUR, Me()) < ARMORS[i].armour) N(N_SET_PED_ARMOUR, Me(), ARMORS[i].armour); else { ++g_armors[i]; Save(); }
+                Sound("PURCHASE", "HUD_LIQUOR_STORE_SOUNDSET");
             }});
         }
         return true;
@@ -184,16 +232,21 @@ static void AmmuClerkTick() {
         N(N_SET_PED_DEFAULT_COMPONENT_VARIATION, g_clerk);
         N(N_FREEZE_ENTITY_POSITION, g_clerk, 1);
     }
-    if (Dist(p, Pos(g_clerk)) < 6.f && !NB(N<int>(N_IS_PED_FACING_PED, g_clerk, Me(), 30.f)))
-        N(N_TASK_TURN_PED_TO_FACE_ENTITY, g_clerk, Me(), 1000);
+    if (Dist(p, Pos(g_clerk)) < 9.f) {   // he is held behind the counter, so a turning task does nothing: turned by hand
+        Vec3 c = Pos(g_clerk);
+        float want = std::atan2(-(p.x - c.x), p.y - c.y) * 57.29578f, h = N<float>(N_GET_ENTITY_HEADING, g_clerk);
+        float d = std::fmod(want - h + 900.f, 360.f) - 180.f, step = 160.f * N<float>(N_GET_FRAME_TIME);
+        if (std::fabs(d) > 4.f) N(N_SET_ENTITY_HEADING, g_clerk, h + std::max(-step, std::min(step, d)));
+    }
 }
 static void ShopsTick() {
+    AmmuShowTick();
     if (!YouActive()) { if (Exists(g_clerk)) DeleteEntity(g_clerk); return; }
     AmmuClerkTick();
     // the story shop scripts misbehave with the freemode character: Gori's shops replace them (and the story's race launcher has no place in Online)
     if (Now() > g_shopNext) {
         g_shopNext = Now() + 1000;
-        for (const char *s : {"carmod_shop", "gunclub_shop", "launcher_racing"})
+        for (const char *s : {"carmod_shop", "gunclub_shop", "clothes_shop_sp", "hairdo_shop_sp", "tattoo_shop", "mask_shop", "launcher_racing"})
             if (N<int>(N_GET_NUMBER_OF_THREADS_RUNNING_THE_SCRIPT_WITH_THIS_HASH, Joaat(s)) > 0) { N(N_TERMINATE_ALL_SCRIPTS_WITH_THIS_NAME, s); Log("shops: stopped %s (YOU uses Gori's shop)", s); }
     }
     if (g_menuOpen || g_lscAt >= 0 || g_mActive) return;

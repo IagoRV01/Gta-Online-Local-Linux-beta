@@ -6,6 +6,7 @@
 #include "engine/gta.h"
 #include "engine/shv.h"
 #include "game/hud.h"
+#include "game/remote.h"
 
 namespace online_ui {
 
@@ -26,7 +27,7 @@ void PauseHeader(const std::string &name, int64_t wallet, int64_t bank) {
     uint32_t version = N<uint32_t>(N_GET_CURRENT_FRONTEND_MENU_VERSION);
     if (version != gta::Joaat("FE_MENU_VERSION_MP_PAUSE") && version != gta::Joaat("FE_MENU_VERSION_SP_PAUSE")) return;   // a job lobby (Gori Online) has its own header
     if (NB(N<int>(N_BEGIN_SCALEFORM_MOVIE_METHOD_ON_FRONTEND_HEADER, "SET_HEADER_TITLE"))) {
-        ScaleformString("Grand Theft Auto Online");
+        ScaleformString("Grand Theft Auto Online (Invite Only, " + std::to_string(1 + (int)remote::Rows().size()) + ")");
         N(N_END_SCALEFORM_MOVIE_METHOD);
     }
     char when[64];

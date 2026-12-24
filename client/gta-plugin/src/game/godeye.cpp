@@ -10,6 +10,7 @@
 #include "common/log.h"
 #include "engine/gta.h"
 #include "engine/shv.h"
+#include "game/godeye_more.h"
 #include "game/net_client.h"
 
 namespace godeye {
@@ -28,7 +29,7 @@ struct Unit {
     std::vector<int> vehs, peds, props;
     int blip = 0;
     int startMs = 0, untilMs = 0, retaskMs = 0;
-    bool arrived = false;
+    int phase = 0, checkMs = 0, near_ = 0;   // an alert: on its way, checking, chasing, done. A roadblock: waiting, shooting
     Vec3 at, across;              // roadblock: the node and the road's sideways axis (spikes)
 };
 std::vector<Unit> g_units;
@@ -46,6 +47,7 @@ constexpr int kStyleNormal = 786603;           // GTA's default ambient driving 
 constexpr int kStopAtLights = 128;
 constexpr float kTrafficRadius = 160.f;
 
+int Blip(int e, int colour);
 int (*g_allObjects)(int *, int) = nullptr;
 int (*g_allVehicles)(int *, int) = nullptr;
 
@@ -74,16 +76,19 @@ bool IsTrafficLight(uint32_t model) {
 
 // a road node `minD`..`maxD` metres from p (the n-th closest nodes, walking outwards)
 bool RoadNodeAround(const Vec3 &p, float minD, float maxD, Vec3 &out, float &heading) {
-    for (int n = 10; n < 160; n += 6) {
+    float best = 0.f;   // downtown there are hundreds of nodes within 150 m: look further out, and else take the farthest one seen
+    for (int n = 10; n < 700; n += n < 160 ? 6 : 15) {
         NVec3 v{};
         float h = 0;
         int lanes = 0;
         if (!NB(N<int>(N_GET_NTH_CLOSEST_VEHICLE_NODE_WITH_HEADING, p.x, p.y, p.z, n, &v, &h, &lanes, 1, 3.f, 0.f))) continue;
         Vec3 c{v.x, v.y, v.z};
         float d = std::sqrt(Dist2(c, p));
-        if (d >= minD && d <= maxD) { out = c; heading = h; return true; }
+        if (d > maxD) break;
+        if (d >= minD) { out = c; heading = h; return true; }
+        if (d > best && d >= minD * 0.6f) { best = d; out = c; heading = h; }
     }
-    return false;
+    return best > 0.f;
 }
 
 int SpawnCar(uint32_t model, const Vec3 &p, float heading) {
@@ -105,6 +110,19 @@ int SpawnCop(uint32_t model, int veh, int seat, const Vec3 &p, float heading) {
     return ped;
 }
 
+// an officer goes for the player, or stops at once and for good: without the block they pick the fight up again by themselves
+void Fight(int ped, int me) {
+    if (!gta::Exists(ped) || gta::Dead(ped)) return;
+    N(N_SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, ped, 0);
+    N(N_TASK_COMBAT_PED, ped, me, 0, 16);
+}
+void Calm(int ped, int me) {
+    if (!gta::Exists(ped) || gta::Dead(ped)) return;
+    N(N_SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, ped, 1);
+    if (!NB(N<int>(N_IS_PED_IN_COMBAT, ped, me))) return;
+    if (gta::InVehicle(ped)) N(N_CLEAR_PED_TASKS, ped); else N(N_CLEAR_PED_TASKS_IMMEDIATELY, ped);
+}
+
 void Release(Unit &u, bool remove) {
     if (u.blip) { N(N_REMOVE_BLIP, &u.blip); u.blip = 0; }
     auto drop = [remove](int &e) {
@@ -119,8 +137,19 @@ void Release(Unit &u, bool remove) {
 
 // ---------------------------------------------------------------- actions
 
+// cleared from GodEye: officers still in the fight bring the stars back 1.5 s later (seen on 2026-12-23), so for a few seconds the
+// game may give none and its police look away
+int g_cleanUntil = 0, g_maxStars = 5, g_starsSeen = 0;
+void HoldClean(bool on) {
+    if (on == (g_cleanUntil != 0)) { if (on) g_cleanUntil = gta::GameTimeMs() + 8000; return; }
+    if (on) g_maxStars = std::max(1, N<int>(N_GET_MAX_WANTED_LEVEL));
+    N(N_SET_MAX_WANTED_LEVEL, on ? 0 : g_maxStars);
+    N(N_SET_POLICE_IGNORE_PLAYER, gta::PlayerId(), on ? 1 : 0);
+    g_cleanUntil = on ? gta::GameTimeMs() + 8000 : 0;
+}
 void Wanted(int level) {
     int player = gta::PlayerId();
+    HoldClean(level == 0);
     if (level == 0) {
         N(N_CLEAR_PLAYER_WANTED_LEVEL, player);
         gta::Notify("~b~LSPD~s~  Your record was cleared.");
@@ -132,14 +161,12 @@ void Wanted(int level) {
     LOGI("godeye", "-", "wanted level %d", level);
 }
 
-void PoliceAlert(int me, const std::string &text) {
+// the officers on their way to a player: none, one or two cars, by the stars the player has
+void SendUnit(int me, bool heavy) {
     Vec3 p = gta::Pos(me), node;
     float h = 0;
-    gta::Notify("~b~POLICE ALERT~s~  " + text);
-    N(N_FLASH_WANTED_DISPLAY, 1);
-    g_flashUntil = gta::GameTimeMs() + 6000;
-    if (!RoadNodeAround(p, 120.f, 300.f, node, h)) { LOGW("godeye", "-", "police alert: no road near the player"); return; }
-    uint32_t car = gta::Joaat("police3"), cop = gta::Joaat("s_m_y_cop_01");
+    if (!RoadNodeAround(p, heavy ? 150.f : 110.f, 300.f, node, h)) { LOGW("godeye", "-", "police alert: no road near the player"); return; }
+    uint32_t car = gta::Joaat(heavy ? "police2" : "police3"), cop = gta::Joaat(heavy ? "s_f_y_cop_01" : "s_m_y_cop_01");
     if (!gta::LoadModel(car) || !gta::LoadModel(cop)) return;
     Unit u;
     u.kind = kGePoliceAlert;
@@ -150,37 +177,38 @@ void PoliceAlert(int me, const std::string &text) {
     u.peds.push_back(SpawnCop(cop, v, 0, node, h));
     N(N_SET_VEHICLE_SIREN, v, 1);
     N(N_SET_VEHICLE_ENGINE_ON, v, 1, 1, 0);
-    u.blip = N<int>(N_ADD_BLIP_FOR_ENTITY, v);
-    N(N_SET_BLIP_COLOUR, u.blip, 3);
-    N(N_SET_BLIP_AS_SHORT_RANGE, u.blip, 1);
+    u.blip = Blip(v, 3);
     u.startMs = gta::GameTimeMs();
-    u.untilMs = u.startMs + 150000;
+    u.untilMs = u.startMs + 180000;
     g_units.push_back(u);
     gta::ReleaseModel(car); gta::ReleaseModel(cop);
     LOGI("godeye", "-", "police alert: unit sent from %.0f,%.0f (%.0f m)", node.x, node.y, std::sqrt(Dist2(node, p)));
 }
+void PoliceAlert(int me, const std::string &text) {
+    gta::Notify("~b~POLICE ALERT~s~  " + text);
+    N(N_FLASH_WANTED_DISPLAY, 1);
+    g_flashUntil = gta::GameTimeMs() + 6000;
+    int alive = 0;
+    for (const Unit &u : g_units) alive += u.kind == kGePoliceAlert;
+    if (alive < 4) SendUnit(me, false);
+    if (alive < 3 && N<int>(N_GET_PLAYER_WANTED_LEVEL, gta::PlayerId()) >= 2) SendUnit(me, true);
+}
 
 void Roadblock(int me) {
-    Vec3 p = gta::Pos(me);
+    Vec3 p = gta::Pos(me), node, away;
     int veh = gta::InVehicle(me) ? N<int>(N_GET_VEHICLE_PED_IS_IN, me, 0) : 0;
-    Vec3 dir;
-    Vec3 vel = gta::Velocity(veh ? veh : me);
-    float sp = std::sqrt(vel.x * vel.x + vel.y * vel.y);
-    if (sp > 3.f) dir = {vel.x / sp, vel.y / sp, 0};
-    else dir = Forward(gta::Heading(veh ? veh : me));
-    Vec3 ahead{p.x + dir.x * 140.f, p.y + dir.y * 140.f, p.z}, node;
-    NVec3 n{};
-    float h = 0;
-    if (!NB(N<int>(N_GET_CLOSEST_VEHICLE_NODE_WITH_HEADING, ahead.x, ahead.y, ahead.z, &n, &h, 1, 3.f, 0.f))) { LOGW("godeye", "-", "roadblock: no road ahead"); return; }
-    node = {n.x, n.y, n.z};
+    float h = 0, sp = N<float>(N_GET_ENTITY_SPEED, veh ? veh : me);
+    if (!shared::RoadAhead(me, 110.f + sp * 2.5f, node, h, away)) { LOGW("godeye", "-", "roadblock: no road ahead"); return; }
+    for (size_t i = 0; i < g_units.size();) {   // one already there gives way: two on one spot would throw each other's cars about
+        if (g_units[i].kind == kGeRoadblock && Dist2(g_units[i].at, node) < 45.f * 45.f) { Release(g_units[i], true); g_units.erase(g_units.begin() + i); } else ++i;
+    }
     uint32_t car = gta::Joaat("police"), cop = gta::Joaat("s_m_y_cop_01"), stinger = gta::Joaat("p_ld_stinger_s");
     if (!gta::LoadModel(car) || !gta::LoadModel(cop)) return;
     Unit u;
     u.kind = kGeRoadblock;
+    u.at = node;
     Vec3 f = Forward(h), across{f.y, -f.x, 0};
-    // from the node towards the far side, away from the player: the cops stand behind their cars
-    float sx = node.x - p.x, sy = node.y - p.y, sl = std::sqrt(sx * sx + sy * sy);
-    Vec3 away = sl > 1.f ? Vec3{sx / sl, sy / sl, 0} : f;
+    // `away` runs along the road from the player: the cops stand behind their cars
     for (int side : {-1, 1}) {
         Vec3 c{node.x + across.x * 3.2f * side, node.y + across.y * 3.2f * side, node.z};
         int v = SpawnCar(car, c, h + 90.f + (side > 0 ? 180.f : 0.f));
@@ -216,6 +244,74 @@ void Roadblock(int me) {
     LOGI("godeye", "-", "roadblock at %.0f,%.0f (%.0f m ahead)", node.x, node.y, std::sqrt(Dist2(node, p)));
 }
 
+// a unit on an alert (2026-12-23): with stars it chases; without, its officers stop the player and check them. Standing
+// still clears it, running away is two stars.
+void AlertTick(Unit &u, int me, int now, const Vec3 &p) {
+    int v = u.vehs[0], driver = u.peds[0];
+    const int wanted = N<int>(N_GET_PLAYER_WANTED_LEVEL, gta::PlayerId());
+    const float far_ = std::sqrt(Dist2(p, gta::Pos(v)));
+    const int mine = gta::InVehicle(me) ? N<int>(N_GET_VEHICLE_PED_IS_IN, me, 0) : 0;
+    const float speed = N<float>(N_GET_ENTITY_SPEED, mine ? mine : me);
+    auto chase = [&] {
+        u.phase = 2;
+        u.untilMs = now + 180000;
+        N(N_SET_VEHICLE_SIREN, v, 1);
+        for (int ped : u.peds) Fight(ped, me);
+        LOGI("godeye", "-", "police unit: chasing");
+    };
+    if (u.phase == 0) {
+        if (wanted > 0 && far_ < 180.f) { chase(); return; }
+        if (far_ < 24.f && speed < 12.f) {
+            u.phase = 1;
+            u.checkMs = now + 25000;
+            u.near_ = 0;
+            N(N_SET_VEHICLE_SIREN, v, 0);
+            for (int ped : u.peds) if (gta::Exists(ped)) N(N_TASK_GO_TO_ENTITY, ped, me, 25000, 2.2f, 2.f, 1.f, 0);
+            gta::Notify("~b~LSPD~s~  Police check. ~y~Stay where you are~s~, or it will cost you two stars.");
+            LOGI("godeye", "-", "police unit: checking the player");
+        } else if (now >= u.retaskMs) {
+            u.retaskMs = now + 3500;
+            N(N_TASK_VEHICLE_MISSION_PED_TARGET, driver, v, me, 4, far_ > 90.f ? 34.f : 20.f, 786468, 8.f, 20.f, 1);
+        }
+        return;
+    }
+    if (u.phase == 1) {
+        if (wanted > 0) { chase(); return; }
+        if (far_ > 48.f || speed > 9.f) {
+            N(N_SET_PLAYER_WANTED_LEVEL, gta::PlayerId(), 2, 0);
+            N(N_SET_PLAYER_WANTED_LEVEL_NOW, gta::PlayerId(), 0);
+            gta::Notify("~r~LSPD~s~  You ran from a police check.");
+            chase();
+            return;
+        }
+        if (!u.near_)
+            for (int ped : u.peds) if (gta::Exists(ped) && Dist2(gta::Pos(ped), p) < 4.5f * 4.5f) { u.near_ = now; break; }
+        if ((u.near_ && now - u.near_ > 6000) || now > u.checkMs) {
+            u.phase = 3;
+            u.untilMs = now + 40000;
+            gta::Notify("~g~LSPD~s~  You are clear. Have a nice day.");
+            for (size_t k = 0; k < u.peds.size(); ++k) if (gta::Exists(u.peds[k])) N(N_TASK_ENTER_VEHICLE, u.peds[k], v, 15000, (int)k - 1, 1.f, 1, 0);
+            u.retaskMs = now + 12000;
+            LOGI("godeye", "-", "police unit: the player is clear");
+        }
+        return;
+    }
+    if (u.phase == 2) {
+        if (wanted == 0) { u.phase = 3; u.untilMs = now + 40000; u.retaskMs = now; for (int ped : u.peds) Calm(ped, me); LOGI("godeye", "-", "police unit: stands down"); }
+        else if (now >= u.retaskMs) {   // back into the car when the player drove off
+            u.retaskMs = now + 6000;
+            for (int ped : u.peds) Fight(ped, me);
+        }
+        return;
+    }
+    if (wanted == 0) for (int ped : u.peds) Calm(ped, me);
+    if (now >= u.retaskMs && gta::Exists(driver)) {   // on patrol again, once both are in the car
+        u.retaskMs = now + 5000;
+        if (!gta::InVehicle(driver)) N(N_TASK_ENTER_VEHICLE, driver, v, 10000, -1, 1.5f, 1, 0);
+        else if (N<float>(N_GET_ENTITY_SPEED, v) < 1.f) { N(N_SET_VEHICLE_ENGINE_ON, v, 1, 1, 0); N(N_TASK_VEHICLE_DRIVE_WANDER, driver, v, 14.f, kStyleNormal); }
+    }
+}
+
 void UnitsTick(int me) {
     int now = gta::GameTimeMs();
     Vec3 p = gta::Pos(me);
@@ -228,24 +324,23 @@ void UnitsTick(int me) {
             g_units.erase(g_units.begin() + i);
             continue;
         }
-        if (u.kind == kGePoliceAlert && !u.vehs.empty() && gta::Exists(u.vehs[0]) && !u.peds.empty() && gta::Exists(u.peds[0])) {
-            int v = u.vehs[0], driver = u.peds[0];
-            if (!u.arrived && far2 < 40.f * 40.f) {   // on the scene: out of the car, look around
-                u.arrived = true;
-                for (int ped : u.peds)
-                    if (gta::Exists(ped)) N(N_TASK_WANDER_STANDARD, ped, 10.f, 10);
-                N(N_SET_VEHICLE_SIREN, v, 0);
-            } else if (!u.arrived && now >= u.retaskMs) {   // drive to where the player is now
-                u.retaskMs = now + 5000;
-                N(N_TASK_VEHICLE_DRIVE_TO_COORD_LONGRANGE, driver, v, p.x, p.y, p.z, 22.f, 1074528293, 25.f);
+        if (u.kind == kGePoliceAlert && !u.vehs.empty() && gta::Exists(u.vehs[0]) && !u.peds.empty() && gta::Exists(u.peds[0])) AlertTick(u, me, now, p);
+        if (u.kind == kGeRoadblock && u.phase == 0) {
+            if (N<int>(N_GET_PLAYER_WANTED_LEVEL, gta::PlayerId()) > 0 && far2 < 70.f * 70.f) {   // wanted at the roadblock: the officers open fire
+                u.phase = 2;
+                for (int ped : u.peds) Fight(ped, me);
             }
+        }
+        if (u.kind == kGeRoadblock && u.phase == 2 && N<int>(N_GET_PLAYER_WANTED_LEVEL, gta::PlayerId()) == 0) {   // clean again: they lower their guns
+            u.phase = 0;
+            for (int ped : u.peds) Calm(ped, me);
         }
         if (u.kind == kGeRoadblock && !u.props.empty() && gta::InVehicle(me)) {   // the spike strip bursts tyres
             int veh = N<int>(N_GET_VEHICLE_PED_IS_IN, me, 0);
             Vec3 c = gta::Pos(veh);
             float dx = c.x - u.at.x, dy = c.y - u.at.y;
             float along = dx * u.across.x + dy * u.across.y, through = std::fabs(dx * u.across.y - dy * u.across.x);
-            if (std::fabs(along) < 4.f && through < 1.6f)
+            if (std::fabs(along) < 4.f && through < 2.2f && std::fabs(c.z - u.at.z) < 2.5f)
                 for (int w = 0; w < 8; ++w) N(N_SET_VEHICLE_TYRE_BURST, veh, w, 0, 1000.f);
         }
         ++i;
@@ -817,6 +912,42 @@ void FreeTick() {
 
 }  // namespace
 
+namespace shared {
+int Car(uint32_t model, const Vec3 &p, float heading) { return SpawnCar(model, p, heading); }
+int Cop(uint32_t model, int veh, int seat, const Vec3 &p, float heading) { return SpawnCop(model, veh, seat, p, heading); }
+int Blip(int entity, int colour) { return godeye::Blip(entity, colour); }
+void Fight(int ped, int me) { godeye::Fight(ped, me); }
+void Calm(int ped, int me) { godeye::Calm(ped, me); }
+float Dist(const Vec3 &a, const Vec3 &b) { return std::sqrt(Dist2(a, b)); }
+const std::vector<int> &Vehicles() {
+    static std::vector<int> all;
+    all.assign(1024, 0);
+    all.resize(g_allVehicles ? (size_t)std::max(0, g_allVehicles(all.data(), (int)all.size())) : 0);
+    return all;
+}
+// node by node along the road the player is on, the way they are going, so a bend does not put it on another street
+bool RoadAhead(int me, float metres, Vec3 &node, float &heading, Vec3 &away) {
+    const int veh = gta::InVehicle(me) ? N<int>(N_GET_VEHICLE_PED_IS_IN, me, 0) : 0;
+    const Vec3 vel = gta::Velocity(veh ? veh : me), p = gta::Pos(me);
+    const float sp = std::sqrt(vel.x * vel.x + vel.y * vel.y);
+    Vec3 dir = sp > 3.f ? Vec3{vel.x / sp, vel.y / sp, 0} : Forward(gta::Heading(veh ? veh : me)), at = p;
+    bool found = false;
+    for (float gone = 0; gone < metres; gone += 22.f) {
+        NVec3 n{};
+        float h = 0;
+        if (!NB(N<int>(N_GET_CLOSEST_VEHICLE_NODE_WITH_HEADING, at.x + dir.x * 22.f, at.y + dir.y * 22.f, at.z, &n, &h, 1, 3.f, 0.f))) break;
+        const Vec3 next{n.x, n.y, n.z};
+        Vec3 f = Forward(h);
+        if (f.x * dir.x + f.y * dir.y < 0) f = {-f.x, -f.y, 0};
+        const float turn = f.x * dir.x + f.y * dir.y;
+        if (turn > 0.35f) dir = f;   // the road bends; a side street does not count
+        at = Dist2(next, at) < 4.f ? Vec3{at.x + dir.x * 22.f, at.y + dir.y * 22.f, at.z} : next;
+        if (turn > 0.35f) { node = next; heading = h; away = f; found = true; }
+    }
+    return found && Dist2(node, p) > 30.f * 30.f;
+}
+}  // namespace shared
+
 void CameraFrame(const Vec3 &around) {
     while (!g_queue.empty()) {
         GodEyeActionMsg m = g_queue.front();
@@ -865,9 +996,15 @@ void Frame(int me) {
             case kGeDrone: Drone(me, m.durationMs); break;
             case kGeRcBomb: RcBomb(me, m.durationMs); break;
             case kGeTaxis: Taxis(me, m.durationMs); break;
-            default: break;
+            default: MoreAction(m, me); break;   // GodEye 2: godeye_more.cpp
         }
     }
+    MoreFrame(me);
+    if (int stars = N<int>(N_GET_PLAYER_WANTED_LEVEL, gta::PlayerId()); stars != g_starsSeen) {
+        LOGI("godeye", "-", "stars %d -> %d", g_starsSeen, stars);
+        g_starsSeen = stars;
+    }
+    if (g_cleanUntil && gta::GameTimeMs() > g_cleanUntil) HoldClean(false);
     if (g_flashUntil && gta::GameTimeMs() > g_flashUntil) { g_flashUntil = 0; N(N_FLASH_WANTED_DISPLAY, 0); }
     UnitsTick(me);
     GadgetsTick(me);
@@ -875,7 +1012,9 @@ void Frame(int me) {
 }
 
 void End() {
+    HoldClean(false);
     g_queue.clear();
+    MoreEnd();
     if (g_flashUntil) { g_flashUntil = 0; N(N_FLASH_WANTED_DISPLAY, 0); }
     for (auto &u : g_units) Release(u, true);
     if (!g_units.empty()) LOGI("godeye", "-", "%d police units released", (int)g_units.size());

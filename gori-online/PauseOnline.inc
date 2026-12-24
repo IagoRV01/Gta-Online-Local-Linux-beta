@@ -13,6 +13,7 @@ struct PoLevel { std::vector<PoItem> items; int sel = 0; std::function<std::vect
 static struct {
     bool front = false;                             // the ONLINE tab, as the menu has it
     bool on = false, taken = false;                 // the tab is in front; the lists have the input (else the tabs)
+    int pic = -1; std::string picId;                // the card's photo: 0 while it loads
     int openedAt = 0, fills = 0, releaseAt = 0, closeAt = 0;
     std::vector<PoLevel> stack;
 } g_po;
@@ -42,6 +43,44 @@ static std::vector<PoItem> PoRaces(const std::string &type) {
     }
     return v;
 }
+// the pause menu's Creator page: a new one, or one of yours
+static std::vector<PoItem> PoCreator() {
+    std::vector<PoItem> v;
+    auto make = [](int kind) { return [kind] { PoClose(); Wait(400); JcState j; j.kind = kind; JcStart(j); }; };
+    v.push_back(PoAct("Create a Race", "Checkpoints, a starting grid and any props you like, anywhere on the map.", make(JK_RACE)));
+    v.push_back(PoAct("Create a Deathmatch", "A play area with start points, weapons and props.", make(JK_DM)));
+    v.push_back(PoAct("Create a Survival", "A place to defend, and where the enemies come from.", make(JK_SV)));
+    v.push_back(PoSub("Load", "The jobs you have been working on.", [] {
+        std::vector<PoItem> l; auto made = JobsMade();
+        for (const std::string &file : ListUtf8(JcDir() + "*.xml")) {
+            std::string id = file.substr(0, file.size() - 4), s; if (!ReadUtf8File(JcDir() + file, s)) continue;
+            int kind = s.find("<Survival>") != std::string::npos ? JK_SV : s.find("<Deathmatch>") != std::string::npos ? JK_DM : JK_RACE; std::string name = XmlInner(s, "Name");
+            bool pub = false; for (auto &m : made) if (m.id == id && m.mine) pub = true;
+            l.push_back(PoSub(name, XmlInner(s, "Description"), [id, name, pub] {
+                std::vector<PoItem> o;
+                o.push_back(PoAct("Edit", "Open it in the Creator.", [id] { PoClose(); Wait(400); JcState j; if (JcRead(id, j)) JcStart(j); else Notify("~r~It could not be loaded."); }));
+                if (pub) o.push_back(PoAct("Remove from Published", "The other players won't find it any more. You keep it here.", [id, name] {
+                    PoClose(); Wait(300); if (!CoronaAsk("", ("Are you sure you want to remove '" + name + "' from your published jobs?").c_str())) return;
+                    std::string why; if (LO().deleteCreation(id.c_str()) && JcServer(id, "Removing", why)) { Notify("'" + name + "' is no longer published."); g_raceListAt = g_jobMapsAt = g_wjobsAt = -100000; g_wjobReset = true; } else Notify("~r~" + (why.empty() ? std::string("It could not be removed.") : why)); }));
+                o.push_back(PoAct("Delete", pub ? "Remove it from your published jobs first." : "Delete it for good.", pub ? std::function<void()>() : [id, name] {
+                    PoClose(); Wait(300); if (CoronaAsk("", ("Are you sure you want to delete '" + name + "'? This can't be undone.").c_str())) { DeleteFileW(Widen(JcDir() + id + ".xml").c_str()); Notify("'" + name + "' deleted."); } }));
+                return o;
+            }, std::string(JC_KIND[kind]) + (pub ? " - Published" : "")));
+        }
+        if (l.empty()) l.push_back(PoAct("No saved jobs", "What you make in the Creator is kept here.", nullptr));
+        return l; }));
+    return v;
+}
+static std::vector<PoItem> PoCreated() {   // Play Job > Player Created
+    std::vector<PoItem> v; std::map<std::string, std::string> who;
+    for (auto &m : JobsMade()) who[m.id] = m.author;
+    RefreshRaceList();
+    for (int i = 0; i < (int)g_raceList.size(); ++i) if (!g_raceList[i].author.empty()) { PoItem p = PoJob(g_raceList[i].name, [i] { return RaceCorona(i); }, [i] { OpenRaceCorona(i); }); p.row.value = "Race"; v.push_back(p); }
+    for (int i : JobMapIds(0, false)) { PoItem p = PoJob(DmAt(i).name, [i] { return DmCorona(i); }, [i] { OpenDmCorona(i); }); p.row.value = "Deathmatch"; v.push_back(p); }
+    for (int i : JobMapIds(0, true)) { PoItem p = PoJob(SvAt(i).name, [i] { return SvCorona(i); }, [i] { OpenSvCorona(i); }); p.row.value = "Survival"; v.push_back(p); }
+    if (v.empty()) v.push_back(PoAct("No Jobs", "Nobody has published a Job yet. Make one in the Creator.", nullptr));
+    return v;
+}
 static std::vector<PoItem> PoPlayJob() {   // Play Job > Rockstar Created
     std::vector<PoItem> v;
     v.push_back(PoSub("Missions", "Your contacts' Jobs.", [] {
@@ -68,12 +107,12 @@ static std::vector<PoItem> PoPlayJob() {   // Play Job > Rockstar Created
     }));
     v.push_back(PoSub("Survivals", "Ten waves of enemies, up to 4 players.", [] {
         std::vector<PoItem> c;
-        for (int i = 0; i < NSV_LOCS; ++i) c.push_back(PoJob(SV_LOCS[i].name, [i] { return SvCorona(i); }, [i] { OpenSvCorona(i); }));
+        for (int i : SvIds()) c.push_back(PoJob(SvAt(i).name, [i] { return SvCorona(i); }, [i] { OpenSvCorona(i); }));
         return c;
     }));
     v.push_back(PoSub("Deathmatches", "Every player for themselves, up to 8 players.", [] {
         std::vector<PoItem> c;
-        for (int i = 0; i < NDM_ARENAS; ++i) c.push_back(PoJob(DM_ARENAS[i].name, [i] { return DmCorona(i); }, [i] { OpenDmCorona(i); }));
+        for (int i : DmIds()) c.push_back(PoJob(DmAt(i).name, [i] { return DmCorona(i); }, [i] { OpenDmCorona(i); }));
         return c;
     }));
     v.push_back(PoSub("Arena War", "Events in the Maze Bank Arena.", [] {
@@ -91,6 +130,7 @@ static std::vector<PoItem> PoPlayJob() {   // Play Job > Rockstar Created
         }
         return c;
     }));
+    v.push_back(PoSub("Player Created", "The Jobs the players of this server have made in the Creator.", PoCreated));
     return v;
 }
 // Quick Join: someone's open lobby of that kind, else one of ours to host
@@ -122,6 +162,38 @@ static std::vector<PoItem> PoOpenJobs() {   // the other players' lobbies: the i
     if (v.empty()) v.push_back(PoAct("No open Jobs", "Nobody in this session has a Job you can join.", nullptr));
     return v;
 }
+static std::vector<PoItem> PoRecent() {
+    std::vector<PoItem> v;
+    for (const std::string &key : g_recentJobs) {
+        CoronaDef d;
+        if (!CoronaFromKey(key, d)) continue;
+        v.push_back(PoJob(d.title, [key] { CoronaDef c; CoronaFromKey(key, c); return c; }, [key] { CoronaDef c; if (CoronaFromKey(key, c)) OpenCorona(c); }));
+    }
+    if (v.empty()) v.push_back(PoAct("No Jobs", "You have not played any Jobs recently.", nullptr));
+    return v;
+}
+static std::vector<PoItem> PoPlayer(unsigned id) {   // what you can do with one of the players
+    std::vector<PoItem> v;
+    CorPeer who; for (auto &o : CoronaPeers()) if (o.id == id) who = o;
+    if (!who.id) { v.push_back(PoAct("Left", "This player is no longer in the session.", nullptr)); return v; }
+    auto ped = [id] { int p = LO().getPlayerPed ? LO().getPlayerPed(id) : 0; return p && Exists(p) ? p : 0; };
+    if (g_cor.jobOpen) v.push_back(PoAct("Invite to Job", "Send " + who.name + " an invite to your Job.", [who] { CoronaInvite(who); }));
+    for (const CoopJob &j : g_coopJobs) if (j.host == who.name && !CoronaHidden(j.id) && g_coop.id != j.id) {
+        unsigned job = j.id;
+        v.push_back(PoAct("Join Job", who.name + "'s Job: " + j.title + ".", [job] { PoClose(); Wait(300); CoopJoin(job); }, j.title));
+    }
+    v.push_back(PoAct("Set Waypoint", "Mark where " + who.name + " is on your map.", ped() ? std::function<void()>([ped] { if (int p = ped()) { Vec3 c = Pos(p); N(N_SET_NEW_WAYPOINT, c.x, c.y); } PoClose(); }) : nullptr));
+    v.push_back(PoAct("Highlight Player", "Their icon flashes on your radar for a while.", LO().highlightPlayer ? std::function<void()>([id] { LO().highlightPlayer(id, 10000); PoClose(); }) : nullptr));
+    v.push_back(PoAct("Rank", who.name + (who.busy ? " is on a Job." : " is in freemode."), nullptr, std::to_string(who.rank)));
+    return v;
+}
+static std::vector<PoItem> PoSpawn() {   // Options > Spawn Location: your homes, or wherever you died
+    std::vector<PoItem> v;
+    auto set = [](const std::string &name) { g_spawnProp = name; Save(); RefreshPropertyBlips(); };
+    v.push_back(PoAct("Last Location", "Respawn at the nearest hospital.", [set] { set(""); }, g_spawnProp.empty() ? FeText("PM_ON", "On") : ""));
+    for (auto &p : PROPS) if (Owns(p.name) && !TYPES[p.type].business) { std::string n = p.name; v.push_back(PoAct(n, "Respawn at " + n + ".", [set, n] { set(n); }, g_spawnProp == n ? FeText("PM_ON", "On") : "")); }
+    return v;
+}
 static std::vector<PoItem> PoRoot() {
     std::vector<PoItem> v;
     v.push_back(PoSub(FeText("PM_JOBS", "Jobs"), "Play, join and find Jobs.", [] {
@@ -133,6 +205,7 @@ static std::vector<PoItem> PoRoot() {
         }));
         j.push_back(PoSub("Join Players", "The Jobs of the other players in the session.", PoOpenJobs, std::to_string((int)g_corInvites.size() + (int)std::count_if(g_coopJobs.begin(), g_coopJobs.end(), [](const CoopJob &c) {
             return c.host != "you" && !CoronaHidden(c.id); }))));
+        j.push_back(PoSub(FeText("PM_TRECENT", "Recently Played Jobs"), "The Jobs you played last.", PoRecent));
         return j;
     }));
     v.push_back(PoSub(FeText("PM_PLYRS", "Players"), "The players in this session.", [] {
@@ -141,20 +214,22 @@ static std::vector<PoItem> PoRoot() {
         PoItem mine; mine.row = me; mine.desc = "You."; p.push_back(mine);
         for (auto &o : CoronaPeers()) {
             unsigned id = o.id;
-            p.push_back(PoAct(o.name, (o.busy ? "On a Job. " : "In freemode. ") + std::string("Select to set a waypoint to them."), [id] {
-                int ped = LO().getPlayerPed ? LO().getPlayerPed(id) : 0;
-                if (ped && Exists(ped)) { Vec3 c = Pos(ped); N(N_SET_NEW_WAYPOINT, c.x, c.y); }
-                PoClose();
-            }, std::to_string(o.rank)));
+            p.push_back(PoSub(o.name, o.busy ? "On a Job." : "In freemode.", [id] { return PoPlayer(id); }, std::to_string(o.rank)));
         }
         return p;
     }, std::to_string(1 + (int)CoronaPeers().size())));
     v.push_back(PoSub(FeText("PM_MP_OPTIONS", "Options"), "Your GTA Online options.", [] {
         std::vector<PoItem> o;
         o.push_back(PoAct(g_passive ? FeText("PM_SETTING_PM", "Disable Passive Mode") : FeText("PM_SETTING_0", "Enable Passive Mode"), "In Passive Mode the other players can't hurt you, and you can't use weapons.", [] { TogglePassive(); }));
+        o.push_back(PoSub(FeText("PM_SETTING_7", "Spawn Location"), "Where you respawn in freemode.", PoSpawn, g_spawnProp.empty() ? "" : g_spawnProp));
+        o.push_back(PoAct(FeText("PM_SETTING_10", "Kill Yourself"), "Respawn at your spawn location.", [] {
+            PoClose(); Wait(300);
+            if (!InActivity() && CoronaAsk("PM_SET_HELP10", "Selecting this will kill your character and require a respawn. Are you sure you want to do this?")) N(N_SET_ENTITY_HEALTH, Me(), 0, 0, 0);
+        }));
         o.push_back(PoAct("Interaction Menu", "Spawn location, style, inventory, vehicles and the rest.", [] { PoClose(); Wait(400); g_wantMenu = true; }));
         return o;
     }));
+    v.push_back(PoSub("Creator", "Make your own Races, Deathmatches and Survivals.", PoCreator));
     if (LO().exitToStory) v.push_back(PoAct(FeText("PM_QUIT_MP", "Leave GTA Online"), "Save and go back to Story Mode.", [] {
         PoClose(); Wait(300);
         if (CoronaAsk("", "Are you sure you want to leave GTA Online and return to Story Mode?")) LO().exitToStory();
@@ -199,15 +274,17 @@ static void PoDraw() {
         CoronaDef def = it->card();
         std::vector<FeDetail> rows;
         CoronaDetails(def, rows);
+        std::string txd, tex;
+        g_po.pic = JobPhoto(JobPhotoIdOf(def.key, def.title), txd, tex); g_po.picId = JobPhotoIdOf(def.key, def.title);
         Fe("SET_DATA_SLOT_EMPTY", {CelI(2)});
-        Fe("SET_COLUMN_TITLE", {CelI(2), CelS(""), CelS(def.title), CelI(def.community ? 0 : 1), CelS(""), CelS(""), CelI(0), CelI(0)});
+        Fe("SET_COLUMN_TITLE", {CelI(2), CelS(""), CelS(def.title), CelI(def.community ? 0 : 1), CelS(txd), CelS(tex), CelI(tex.empty() ? 0 : 1), CelI(0)});
         for (int i = 0; i < (int)rows.size(); ++i) {
             if (rows[i].icon >= 0) Fe("SET_DATA_SLOT", {CelI(2), CelI(i), CelI(PO_MENU + 2), CelI(i), CelI(2), CelI(0), CelI(1), CelS(rows[i].left), CelS(rows[i].right), CelI(rows[i].icon), CelI(0), CelB(false)});
             else Fe("SET_DATA_SLOT", {CelI(2), CelI(i), CelI(PO_MENU + 2), CelI(i), CelI(0), CelI(0), CelI(1), CelS(rows[i].left), CelS(rows[i].right)});
         }
         Fe("DISPLAY_DATA_SLOT", {CelI(2)});
         Fe("SHOW_COLUMN", {CelI(2), CelB(true)});
-    } else Fe("SHOW_COLUMN", {CelI(2), CelB(false)});
+    } else { g_po.pic = -1; Fe("SHOW_COLUMN", {CelI(2), CelB(false)}); }
     Fe("SHOW_COLUMN", {CelI(3), CelB(false)});
     Fe("SHOW_COLUMN", {CelI(4), CelB(false)});
 }
@@ -270,6 +347,7 @@ static void PauseOnlineTick() {
         if (in.select && Now() - g_po.openedAt > 250) { Sound("SELECT", "HUD_FRONTEND_DEFAULT_SOUNDSET"); PoFocus(true); }
         return;
     }
+    if (g_po.pic == 0) { std::string a, b; if (JobPhoto(g_po.picId, a, b) != 0) PoDraw(); }   // its photo is here
     PoLevel &l = g_po.stack.back();
     int n = (int)l.items.size();
     if (in.move && n > 1) { l.sel = (l.sel + in.move + n) % n; Sound("NAV_UP_DOWN", "HUD_FRONTEND_DEFAULT_SOUNDSET"); PoDraw(); }

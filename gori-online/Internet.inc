@@ -459,7 +459,7 @@ static void InternetTick() {
     for (int k = 0; k < (int)w.size(); ++k) if (w[k].act && mx >= w[k].x && mx <= w[k].x + w[k].w && my >= w[k].y && my <= w[k].y + w[k].h) hover = k;
     if (mouseMoved && hover >= 0) g_webFocus = hover;
     // keyboard / pad focus moves to the nearest clickable widget in that direction
-    int dir = NB(N<int>(N_IS_CONTROL_JUST_PRESSED, 0, 188)) ? 0 : NB(N<int>(N_IS_CONTROL_JUST_PRESSED, 0, 187)) ? 1 : NB(N<int>(N_IS_CONTROL_JUST_PRESSED, 0, 189)) ? 2 : NB(N<int>(N_IS_CONTROL_JUST_PRESSED, 0, 190)) ? 3 : -1;
+    int dir = PadJust(188) ? 0 : PadJust(187) ? 1 : PadJust(189) ? 2 : PadJust(190) ? 3 : -1;
     if (dir >= 0) {
         if (g_webFocus < 0 || g_webFocus >= (int)w.size() || !w[g_webFocus].act) { for (int k = 0; k < (int)w.size(); ++k) if (w[k].act) { g_webFocus = k; break; } }
         else {
@@ -508,9 +508,9 @@ static void InternetTick() {
     }
     if (!g_webToast.empty() && Now() < g_webToastUntil) { Rect(0.5f, 0.925f, 0.4f, 0.035f, 30, 30, 40, 235); Text(g_webToast, 0.5f, 0.912f, 0.34f, 0, 255, 255, 255, 255, 0); }
     // input
-    bool click = NB(N<int>(N_IS_DISABLED_CONTROL_JUST_PRESSED, 0, 237)) || NB(N<int>(N_IS_DISABLED_CONTROL_JUST_PRESSED, 0, 24));
-    bool accept = NB(N<int>(N_IS_CONTROL_JUST_PRESSED, 0, 201)) || NB(N<int>(N_IS_DISABLED_CONTROL_JUST_PRESSED, 0, 201));
-    bool back = NB(N<int>(N_IS_DISABLED_CONTROL_JUST_PRESSED, 0, 202)) || NB(N<int>(N_IS_DISABLED_CONTROL_JUST_PRESSED, 0, 238)) || NB(N<int>(N_IS_DISABLED_CONTROL_JUST_PRESSED, 0, 199)) || NB(N<int>(N_IS_DISABLED_CONTROL_JUST_PRESSED, 0, 200));
+    bool click = PadJust(237) || PadJust(24);
+    bool accept = PadJust(201);
+    bool back = PadJust(202) || PadJust(238) || PadJust(199) || PadJust(200);
     if (click) {
         if (mx < 0.11f && my < 0.11f) { WebBack(); return; }
         if (mx > 0.89f && my < 0.11f) { g_webOpen = false; return; }
@@ -519,6 +519,6 @@ static void InternetTick() {
     if (accept && g_webFocus >= 0 && g_webFocus < (int)w.size() && w[g_webFocus].act) { Sound("SELECT", "HUD_FRONTEND_DEFAULT_SOUNDSET"); std::function<void()> a = w[g_webFocus].act; a(); return; }
     if (back) { WebBack(); return; }
     WebPage &pg = g_webStack.back();
-    if (NB(N<int>(N_IS_DISABLED_CONTROL_JUST_PRESSED, 0, 241)) && pg.scroll > 0) pg.scroll--;
-    if (NB(N<int>(N_IS_DISABLED_CONTROL_JUST_PRESSED, 0, 242))) pg.scroll++;
+    if (PadJust(241) && pg.scroll > 0) pg.scroll--;
+    if (PadJust(242)) pg.scroll++;
 }

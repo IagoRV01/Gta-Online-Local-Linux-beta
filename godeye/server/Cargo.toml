@@ -1,0 +1,46 @@
+[package]
+name = "godeye"
+version = "1.0.0"
+edition = "2021"
+description = "GodEye: the web view of GTA Local Online (server and desktop launcher in one exe)"
+
+[lib]
+name = "godeye"
+path = "src/lib.rs"
+
+[[bin]]
+name = "GodEye"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "process", "fs", "signal"] }
+hyper = { version = "1", features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+bytes = "1"
+tokio-tungstenite = { version = "0.24", default-features = false }
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+scrypt = { version = "0.11", default-features = false }
+sha1 = "0.10"
+base64 = "0.22"
+flate2 = "1"
+getrandom = "0.2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+sysinfo = "0.32"
+regex = "1"
+gta-link = { path = "../../link" }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Power", "Win32_System_Console", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Storage_FileSystem", "Win32_System_LibraryLoader"] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = false
+codegen-units = 8
+panic = "unwind"
+strip = true

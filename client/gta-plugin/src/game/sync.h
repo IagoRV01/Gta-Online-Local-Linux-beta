@@ -18,6 +18,7 @@ struct Settings {
     std::string host;
     int port = 4499;
     std::string playerName;
+    bool invite = false;   // a friend's server: host and port come from link::Start
 };
 
 enum class Begin { Existing, NeedsCreator, Failed };

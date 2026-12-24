@@ -37,4 +37,5 @@ bool Shown(int entity);           // one of ours that the peers already draw (Go
 std::string StatusLine();
 void DevCommand(const std::string &args);   // LocalOnline.cmd "pop ..." (tests)         // "authority for 2 games, 54 peds 31 vehicles" / "viewer of Alex, 40 puppets"
 
+void Share(int entity, bool on);  // a script's own ped or vehicle that the others should see as ambient
 }  // namespace population

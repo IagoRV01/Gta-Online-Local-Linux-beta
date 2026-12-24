@@ -30,7 +30,7 @@ sides. This page explains it. Unit tests in `tests/test_main.cpp` cover round tr
 | Offset | Type | Field |
 |---|---|---|
 | 0 | u8 | magic `0x4C` ('L') |
-| 1 | u8 | protocol version (`1`) |
+| 1 | u8 | protocol version (`kProtocolVersion`, now 18) |
 | 2 | u16 | `MsgType` |
 
 All values are little endian. A wrong magic or version gets `Reject(BadVersion)` before the session exists; afterwards the packet is just dropped.
@@ -116,10 +116,10 @@ Sent on login, every 10 s, and immediately on any change (weather cycle, admin c
 | Type | Dir | Payload |
 |---|---|---|
 | 46 PopRole | S→C | u8 mode (0 own world, 1 shared: we own our part and stream it, 2 viewer: a camera that only draws), u8 flags (1 a co-op mission or survival runs), u16 host (owns the job's entities), u8 viewers, u8 n (≤ 16), n × u16 peers (the games of our group; a camera: the games it draws), u16 trains (v17: the game that runs the trains; 0 each its own) |
-| 47 PopState | C→S | u32 seq, u8 count (≤ 40), count × PopEntity — the NPCs and cars this game owns, 8 Hz, channel 1, ≤ ~1.1 KB a packet |
+| 47 PopState | C→S | u32 seq, u8 count (≤ 40), count × PopEntity — the NPCs and cars this game owns, 10 Hz (v18: the far ones in every 2nd or 4th packet), channel 1, ≤ ~1.1 KB a packet |
 | 48 PopRelay | S→C | u16 owner, u32 serverMs, u32 seq, u8 count, count × PopEntity — to every game whose peers list has that owner |
 
-PopEntity: u16 id, u8 kind (1 ped, 2 vehicle), u16 flags, u32 model, vec3 pos, 3 × i16 velocity (cm/s), [u16 fromOwner, u16 fromId: kPopMigrated, v16]; a ped adds u16 heading, u8 gait, u8 health, [u16 vehId, u8 seat: in it or walking up to it], [u32 weapon], [vec3 aim], [u8 act, u8 actArg: v16 cover/crouch/reload/climb/jump/hands up/cower], [12 × (drawable, texture), 2 × (prop, texture)]; a train (kind 3, v17: its engine) adds 4 × i16 quaternion, i16 signed speed (cm/s), u8 trains.xml config (< 29); a vehicle adds 4 × i16 quaternion, i16 yaw rate (mrad/s), u8 vflags, u8 body/4, u8 engine/4, [u8 colour1, colour2, pearl, wheel, livery, str plate ≤ 8]. Flags: 1 look, 2 dead, 4 ragdoll, 8 scenario, 16 in vehicle, 32 shooting, 64 mission entity, 128 hostile, 256 armed, 512 action, 1024 entering a vehicle, 2048 police, 4096 migrated. The server drops PopState from a game that is not shared. Between games, as player messages (see docs/multiplayer.md): `lo.pe` events to an entity's owner, `lo.nd` NPC damage to a player, `lo.pm` hand-overs. The server lets a client send 90 `lo.` messages a second (30 for a mod's kinds).
+PopEntity: u16 id, u8 kind (1 ped, 2 vehicle), u16 flags, u32 model, vec3 pos, 3 × i16 velocity (cm/s), [u16 fromOwner, u16 fromId: kPopMigrated, v16]; a ped adds u16 heading, u8 gait, u8 health, [u16 vehId, u8 seat: in it or walking up to it], [u32 weapon], [vec3 aim: shooting or aiming], [u8 act, u8 actArg: v16 cover/crouch/reload/climb/jump/hands up/cower, v18 ladder/melee/fight/phone/flee/parachute], [u8 scenario: v18, index in game/scenarios.h], [u8 say: v18], [12 × (drawable, texture), 2 × (prop, texture), u8 money]; a train (kind 3, v17: its engine) adds 4 × i16 quaternion, i16 signed speed (cm/s), u8 trains.xml config (< 29); a vehicle adds 4 × i16 quaternion, i16 yaw rate (mrad/s), u8 vflags, u8 body/4, u8 engine/4, [v18 kPopExtra: u8 doors open, doors off, tyres burst, windows gone, state (1 roof down, 2 alarm), u16 trailer id], [u8 colour1, colour2, pearl, wheel, livery, str plate ≤ 8, v18: u8 tint, dirt, wheel type, u16 extras, u8 n ≤ 24, n × (mod type, index)]. Flags: 1 look, 2 dead, 4 ragdoll, 8 scenario, 16 in vehicle, 32 shooting, 64 mission entity, 128 hostile, 256 armed, 512 action, 1024 entering a vehicle, 2048 police, 4096 migrated, v18: 8192 aiming, 16384 burning, 32768 extra (a ped: what it says; a vehicle: its state). The server drops PopState from a game that is not shared. Between games, as player messages (see docs/multiplayer.md): `lo.pe` events to an entity's owner, `lo.nd` NPC damage to a player, `lo.nc` (v18) "your crime was seen" with its stars, `lo.pm` hand-overs. The server lets a client send 90 `lo.` messages a second (30 for a mod's kinds).
 
 ### Economy (Phase 8, channel 2)
 

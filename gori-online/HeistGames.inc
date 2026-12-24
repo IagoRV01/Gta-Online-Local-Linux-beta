@@ -166,7 +166,7 @@ static int DrillTick() {
         N(N_DRAW_SCALEFORM_MOVIE_FULLSCREEN, d.mv, 255, 255, 255, 255, 0);
     }
     if (d.doneAt && Now() - d.doneAt > 500) return 1;
-    return NB(N<int>(N_IS_CONTROL_JUST_PRESSED, 2, 202)) ? -1 : 0;
+    return PadJust(202) ? -1 : 0;
 }
 
 // ---- the hack: the movie's desktop, as Online's (return values of SET_INPUT_EVENT_SELECT: 4 My Computer opened, 81 its

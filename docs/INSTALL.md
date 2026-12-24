@@ -271,6 +271,6 @@ GodEye is a web app that runs on the server PC next to the game server:
 - an asymmetric web game: hackers, police dispatch and operators play against the players without GTA.
 
 Its own guide is [godeye/README.md](../godeye/README.md). The short version:
-1. Install Node.js 24 and start GodEye (`GodEye.exe`, or `node src/main.ts` in `godeye/backend`).
+1. Start `GodEye.exe` (from source: `./build.sh godeye`, it needs Rust; releases up to v0.4.0 also need Node.js 24).
 2. Open it on the server PC.
 3. Click **Set up GodEye** to make the first account: the ADMIN, with the control panel.

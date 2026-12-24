@@ -14,6 +14,7 @@
 #include "game/net_client.h"
 #include "ui/menu.h"
 
+#include "game/veh_blips.h"
 namespace garage {
 
 using namespace proto;
@@ -81,11 +82,19 @@ void Apply(int veh, const Personal &p) {
 }
 
 void AddBlip(const std::string &uuid, int veh, const std::string &plate) {
-    int b = N<int>(N_ADD_BLIP_FOR_ENTITY, veh);
-    N(N_SET_BLIP_SPRITE, b, 225);   // personal vehicle
-    N(N_SET_BLIP_COLOUR, b, 3);
+    int b = N<int>(N_ADD_BLIP_FOR_ENTITY, veh), sprite = 225;
+    int model = N<int>(N_GET_ENTITY_MODEL, veh);
+    if (NB(N<int>(N_IS_THIS_MODEL_A_BICYCLE, model))) sprite = 859;
+    else if (NB(N<int>(N_IS_THIS_MODEL_A_BIKE, model))) sprite = 226;
+    else if (NB(N<int>(N_IS_THIS_MODEL_A_HELI, model))) sprite = 64;
+    else if (NB(N<int>(N_IS_THIS_MODEL_A_BOAT, model))) sprite = 410;
+    else if (NB(N<int>(N_IS_THIS_MODEL_A_PLANE, model))) sprite = 423;
+    else if (NB(N<int>(N_IS_THIS_MODEL_A_QUADBIKE, model))) sprite = 512;
+    for (const VehBlip &v : VEH_BLIPS) if (N<int>(N_GET_HASH_KEY, v.model) == model) sprite = v.sprite;   // GTA Online's icon for it
+    N(N_SET_BLIP_SPRITE, b, sprite);
+    N(N_SET_BLIP_COLOUR, b, 0);
     N(N_BEGIN_TEXT_COMMAND_SET_BLIP_NAME, "STRING");
-    N(N_ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME, ("Personal vehicle " + plate).c_str());
+    N(N_ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME, "Personal Vehicle");
     N(N_END_TEXT_COMMAND_SET_BLIP_NAME, b);
     g_blips[uuid] = b;
 }
@@ -224,6 +233,8 @@ void Frame() {
         std::string uuid = it->first;
         int veh = it->second;
         ++it;
+        auto b = g_blips.find(uuid);
+        if (b != g_blips.end()) N(N_SET_BLIP_DISPLAY, b->second, veh == cur ? 0 : 4);   // gone while you are in it, as in Online
         if (!gta::Exists(veh)) { g_spawned.erase(uuid); SendUpdate("store", uuid, State::Stored, 0); continue; }   // despawned: back to the garage
         if (gta::Dead(veh) || !NB(N<int>(N_IS_VEHICLE_DRIVEABLE, veh, 0))) { SendUpdate("destroyed", uuid, State::Destroyed, veh); g_spawned.erase(uuid); continue; }
         if (veh == cur && now - g_lastPosUpdate > 30000) { g_lastPosUpdate = now; SendUpdate("update", uuid, State::Active, veh); }

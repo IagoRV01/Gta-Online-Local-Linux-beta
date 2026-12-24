@@ -9,7 +9,7 @@
 // player reports kills and waves (RaceProgress: checkpoints = kills, finishMs = waves | SV_DOWN) and the server pays
 // payout * waves / 10.
 enum { SV_LIST = 296, SV_LOC };
-struct SvLoc { const char *name; float x, y, z, r; };
+typedef JobPlace SvLoc;
 static const SvLoc SV_LOCS[] = {
     {"Stab City", 66.f, 3705.f, 39.7f, 45.f}, {"Boneyard", 2390.f, 3100.f, 48.2f, 55.f},
     {"Elysian Island Docks", 1000.f, -3100.f, 5.9f, 55.f}, {"Galileo Observatory", -425.f, 1123.f, 325.9f, 45.f},
@@ -17,6 +17,9 @@ static const SvLoc SV_LOCS[] = {
     {"Lost MC Clubhouse", 975.f, -115.f, 74.4f, 45.f}, {"Grapeseed Farm", 2465.f, 4940.f, 44.3f, 55.f},   // the yard of the burnt farmhouse; was the Pillbox building site, where our apartment complex stands now
 };
 static const int NSV_LOCS = (int)(sizeof SV_LOCS / sizeof *SV_LOCS);
+static bool SvOk(int a) { return (a >= 0 && a < NSV_LOCS) || (a >= JOB_TEST_ID && JobMapOf(a, true)); }
+static const SvLoc &SvAt(int a) { if (a >= JOB_TEST_ID) if (JobMap *m = JobMapOf(a, true)) return m->at; return SV_LOCS[a >= 0 && a < NSV_LOCS ? a : 0]; }
+static std::vector<int> SvIds() { return JobMapIds(NSV_LOCS, true); }
 static const int SV_WAVES = 10, SV_DOWN = 0x10000, SV_PAYOUT = 50000, SV_BREAK_MS = 15000;
 static const char *SV_WEAPONS[] = {"WEAPON_PISTOL", "WEAPON_SMG", "WEAPON_PUMPSHOTGUN", "WEAPON_CARBINERIFLE"};
 enum SvPhase { SVP_NONE, SVP_LOBBY, SVP_COUNTDOWN, SVP_WAVE, SVP_BREAK, SVP_DOWN, SVP_RESULTS };
@@ -65,6 +68,7 @@ static bool SvSharedHost() { return !g_sv.solo && g_sv.host && LO().popMode && L
 
 // ---- the enemies
 struct SvTier { const char *model, *weapon; int armor, accuracy; };
+static JobMap *SvMap() { return g_sv.loc >= JOB_TEST_ID ? JobMapOf(g_sv.loc, true) : nullptr; }
 static SvTier SvTierFor(int wave, int i) {
     static const SvTier T[4][2] = {
         {{"g_m_y_lost_01", "WEAPON_PISTOL", 0, 15}, {"g_m_y_lost_02", "WEAPON_MICROSMG", 0, 15}},
@@ -73,6 +77,9 @@ static SvTier SvTierFor(int wave, int i) {
         {{"s_m_y_blackops_02", "WEAPON_SPECIALCARBINE", 100, 30}, {"s_m_y_blackops_03", "WEAPON_COMBATMG", 100, 30}},
     };
     int t = wave <= 2 ? 0 : wave <= 4 ? 1 : wave <= 7 ? 2 : 3;
+    if (JobMap *m = SvMap()) if (m->gang) {   // the author's enemies, with the wave's weapons
+        SvTier k = T[t][i & 1]; k.model = T[m->gang - 1][i & 1].model; return k;
+    }
     return T[t][i & 1];
 }
 static void SvArm(int ped, const SvTier &t) {
@@ -93,8 +100,12 @@ static void SvArm(int ped, const SvTier &t) {
     g_sv.peds.push_back(ped); g_sv.blips.push_back(b); g_sv.pedBorn.push_back(Now());
 }
 static bool SvFootSpot(Vec3 &out) {   // on the edge of the area, out of the player's face
-    const SvLoc &l = SV_LOCS[g_sv.loc];
+    const SvLoc &l = SvAt(g_sv.loc);
     Vec3 me = Pos(Me());
+    if (JobMap *m = SvMap()) for (int k = 0; k < 12 && !m->enemies.empty(); ++k) {   // the author's points, out of the player's face
+        const Vec3 &e = m->enemies[(size_t)Rand((int)m->enemies.size())];
+        if (Dist(e, me) > (k < 8 ? 18.f : 6.f)) { out = V3(e.x + (float)Rand(30) / 10.f - 1.5f, e.y + (float)Rand(30) / 10.f - 1.5f, e.z); return true; }
+    }
     for (int tries = 0; tries < 10; ++tries) {
         float a = (float)Rand(6283) / 1000.f, r = l.r * (0.75f + (float)Rand(50) / 100.f);
         float x = l.x + std::cos(a) * r, y = l.y + std::sin(a) * r;
@@ -120,7 +131,7 @@ static void SvSpawnFoot(int n) {
     }
 }
 static void SvSpawnCar() {   // three men in a car from a road out of sight
-    const SvLoc &l = SV_LOCS[g_sv.loc];
+    const SvLoc &l = SvAt(g_sv.loc);
     SvTier t = SvTierFor(g_sv.wave, g_sv.spawned);
     uint32_t cm = Joaat(g_sv.wave >= 8 ? "mesa3" : "granger"), pm = Joaat(t.model);
     if (!LoadModel(cm) || !LoadModel(pm)) return;
@@ -142,7 +153,7 @@ static void SvSpawnCar() {   // three men in a car from a road out of sight
     N(N_SET_MODEL_AS_NO_LONGER_NEEDED, pm);
 }
 static void SvSpawnHeli() {   // an attack helicopter (waves 5 and 10)
-    const SvLoc &l = SV_LOCS[g_sv.loc];
+    const SvLoc &l = SvAt(g_sv.loc);
     uint32_t hm = Joaat("buzzard"), pm = Joaat("s_m_y_blackops_01");
     if (!LoadModel(hm) || !LoadModel(pm)) return;
     float a = (float)Rand(6283) / 1000.f;
@@ -181,24 +192,26 @@ static void SvLoadout() {
     N(N_SET_PED_ARMOUR, me, 100);
 }
 static void SvPlaceInArea() {
-    const SvLoc &l = SV_LOCS[g_sv.loc];
+    const SvLoc &l = SvAt(g_sv.loc);
     int me = Me();
     Vec3 p = V3(l.x, l.y, l.z + 1.f), out{};
     if (NB(N<int>(N_GET_SAFE_COORD_FOR_PED, l.x + (float)Rand(9) - 4.f, l.y + (float)Rand(9) - 4.f, l.z + 3.f, 1, &out, 16)) && Dist(out, p) < 20.f) p = V3(out.x, out.y, out.z + 0.5f);
+    float ph = (float)Rand(360);
+    if (JobMap *m = SvMap()) if (!m->spawns.empty()) { const auto &s = m->spawns[(size_t)Rand((int)m->spawns.size())]; p = V3(s.first.x, s.first.y, s.first.z + 1.f); ph = s.second; }
     if (InAnyVehicle()) N(N_TASK_LEAVE_VEHICLE, me, MyVehicle(), 16);
     N(N_SET_ENTITY_COORDS, me, p.x, p.y, p.z, 0, 0, 0, 0);
-    N(N_SET_ENTITY_HEADING, me, (float)Rand(360));
+    N(N_SET_ENTITY_HEADING, me, ph);
     // held there until the ground has loaded (coming from far away it can take seconds: on the Galileo hill you fell
     // through the map, 2026-10-29), then put on it
     N(N_FREEZE_ENTITY_POSITION, me, 1);
     for (int i = 0; i < 200 && !NB(N<int>(N_HAS_COLLISION_LOADED_AROUND_ENTITY, me)); ++i) { N(N_REQUEST_COLLISION_AT_COORD, p.x, p.y, p.z); Wait(50); }
     float gz = 0.f;
-    if (NB(N<int>(N_GET_GROUND_Z_FOR_3D_COORD, p.x, p.y, p.z + 5.f, &gz, 0, 0)) && std::fabs(gz - p.z) < 15.f) N(N_SET_ENTITY_COORDS, me, p.x, p.y, gz + 0.5f, 0, 0, 0, 0);
+    if (NB(N<int>(N_GET_GROUND_Z_FOR_3D_COORD, p.x, p.y, p.z + (g_sv.loc >= JOB_TEST_ID ? 0.5f : 5.f), &gz, 0, 0)) && std::fabs(gz - p.z) < 15.f) N(N_SET_ENTITY_COORDS, me, p.x, p.y, gz + 0.5f, 0, 0, 0, 0);
     N(N_FREEZE_ENTITY_POSITION, me, 0);   // (SvBegin holds you again for the countdown)
     N(N_SET_PLAYER_WANTED_LEVEL, Player(), 0, 0); N(N_SET_PLAYER_WANTED_LEVEL_NOW, Player(), 0);
 }
 static void SvStartWave(int wave) {
-    const SvLoc &l = SV_LOCS[g_sv.loc];
+    const SvLoc &l = SvAt(g_sv.loc);
     g_sv.downShared = false;
     if (g_sv.phase == SVP_DOWN || Dead(Me())) {   // back in for the next wave
         N(N_DO_SCREEN_FADE_OUT, 400); Wait(450);
@@ -215,7 +228,7 @@ static void SvStartWave(int wave) {
     N(N_CLEAR_AREA_OF_PEDS, l.x, l.y, l.z, l.r + 40.f, 1);
     N(N_CLEAR_AREA_OF_COPS, l.x, l.y, l.z, l.r + 80.f, 0);
     HostileGroup();
-    Shard("~r~WAVE " + std::to_string(wave), std::string(SV_LOCS[g_sv.loc].name) + " - survive!");
+    Shard("~r~WAVE " + std::to_string(wave), std::string(SvAt(g_sv.loc).name) + " - survive!");
     Sound("CHECKPOINT_PERFECT", "HUD_MINI_GAME_SOUNDSET");
     SvReport();
     Log("survival: wave %d (%d enemies)", wave, g_sv.total);
@@ -227,8 +240,9 @@ static void SvBegin(int startsInMs) {
     g_sv.given.clear();
     g_sv.wave = 0; g_sv.cleared = 0; g_sv.kills = 0; g_sv.lastV = g_sv.lastK = -1;
     JobSkyUp();
-    const SvLoc &l = SV_LOCS[g_sv.loc];
+    const SvLoc &l = SvAt(g_sv.loc);
     N(N_REQUEST_COLLISION_AT_COORD, l.x, l.y, l.z);
+    JobMapStand(g_sv.loc, true);
     SvPlaceInArea();
     for (int i = 0; i < 40 && !NB(N<int>(N_HAS_COLLISION_LOADED_AROUND_ENTITY, Me())); ++i) Wait(50);
     SvLoadout();
@@ -249,6 +263,7 @@ static void SvCleanup() {
     Vec3 b = g_sv.back; float h = g_sv.backH;
     g_sv = SvRun();
     JobSkyUp();
+    JobMapOff();
     Teleport(b.x, b.y, b.z, h);
     JobSkyDown();
 }
@@ -256,6 +271,7 @@ static void SvFinish() {   // over for everyone: the results, RP (and the cash w
     if (g_sv.phase == SVP_RESULTS) return;
     SvClearEnemies();
     int waves = g_sv.cleared;
+    if (g_jobTest) { g_jobTestOk = g_sv.wave >= 1; SvCleanup(); return; }
     g_sv.phase = SVP_RESULTS; g_sv.resultsUntil = Now() + 12000 + 9000;
     long long cash = g_sv.solo && waves ? (long long)g_sv.payout * waves / SV_WAVES : 0;
     if (cash) AddCash((int)cash);
@@ -263,7 +279,7 @@ static void SvFinish() {   // over for everyone: the results, RP (and the cash w
     if (rp) GiveRP(rp, nullptr);
     g_celWaveSurvived = waves >= SV_WAVES; g_celWave = g_celWaveSurvived ? SV_WAVES : std::max(1, g_sv.wave);
     long long shown = g_sv.solo ? cash : (long long)g_sv.payout * waves / SV_WAVES;   // online the server pays it: shown all the same, as Online's end screen does
-    JobCelebrate("Survival - " + std::string(SV_LOCS[g_sv.loc].name), 0, waves >= SV_WAVES, g_jobStartedAt ? Now() - g_jobStartedAt : 0, rpBefore, rp, shown,
+    JobCelebrate("Survival - " + std::string(SvAt(g_sv.loc).name), 0, waves >= SV_WAVES, g_jobStartedAt ? Now() - g_jobStartedAt : 0, rpBefore, rp, shown,
                  std::to_string(g_sv.kills) + " kills");
     Save();
 }
@@ -272,7 +288,7 @@ static void SvFinish() {   // over for everyone: the results, RP (and the cash w
 static void SvHost(int loc, bool solo) {
     if (g_mActive || g_race.phase != RP_NONE || g_dm.phase != DP_NONE || g_sv.phase != SVP_NONE) { Notify("~r~Finish your race, deathmatch or job first."); return; }
     if (!solo && (!LO().jobOpenKind || !CoopAvailable())) solo = true;
-    const SvLoc &l = SV_LOCS[loc];
+    const SvLoc &l = SvAt(loc);
     g_sv = SvRun();
     g_sv.loc = loc; g_sv.host = true; g_sv.solo = solo;
     if (solo) { SvBegin(4000); return; }
@@ -284,7 +300,7 @@ static void SvHost(int loc, bool solo) {
 }
 static void SvHostStart() {
     if (!g_sv.host || g_sv.phase != SVP_LOBBY || !LO().jobUpdate) return;
-    const SvLoc &l = SV_LOCS[g_sv.loc];
+    const SvLoc &l = SvAt(g_sv.loc);
     LO().jobUpdate(COOP_RUNNING, 1, l.x, l.y, l.z, SvText(1).c_str());
     g_sv.phase = SVP_NONE;   // SvFollowJob picks up the start time
 }
@@ -297,20 +313,21 @@ static bool SvCoopCleared() { return g_coop.text.size() > 2 && g_coop.text.compa
 static void SvFollowJob() {
     if (g_sv.phase != SVP_NONE || !g_coop.id || g_coop.kind != 3) return;
     if (g_coop.status != COOP_RUNNING || g_coop.startsIn <= 0 || g_coop.text.compare(0, 2, "S|")) return;
+    if (!SvOk(std::atoi(g_coop.text.c_str() + 2))) return;   // a player's own survival this game is still getting
     g_sv = SvRun();
     g_sv.host = g_coop.hosting || g_coop.host == "you";
-    g_sv.loc = std::max(0, std::min(NSV_LOCS - 1, std::atoi(g_coop.text.c_str() + 2)));
+    g_sv.loc = std::atoi(g_coop.text.c_str() + 2);
     g_sv.payout = g_coop.payout ? g_coop.payout : SV_PAYOUT;
     SvBegin((int)g_coop.startsIn);
 }
 static void SvHostAnnounce(int wave, bool cleared = false) {
-    const SvLoc &l = SV_LOCS[g_sv.loc];
+    const SvLoc &l = SvAt(g_sv.loc);
     if (LO().jobUpdate) LO().jobUpdate(COOP_RUNNING, wave, l.x, l.y, l.z, SvText(wave, cleared).c_str());
 }
 static void SvHostEnd() {
     if (g_sv.ended) return;
     g_sv.ended = true;
-    const SvLoc &l = SV_LOCS[g_sv.loc];
+    const SvLoc &l = SvAt(g_sv.loc);
     if (!g_sv.solo && LO().jobUpdate) LO().jobUpdate(COOP_PASSED, g_sv.cleared, l.x, l.y, l.z, "");
 }
 // the host's referee: the next wave once everyone has cleared this one (or is down), the end when all are down
@@ -358,7 +375,7 @@ static void SvResults() {
                      waves ? Money((long long)g_sv.payout * waves / SV_WAVES) : std::string("-")};
         rows.push_back(row);
     }
-    JobBoard(std::string("Survival: ") + SV_LOCS[g_sv.loc].name, "", JB_SURVIVAL, {{"PLAYER", 0.f}, {"WAVES", 0.6f}, {"KILLS", 0.75f}, {"CASH", 0.9f}}, rows, 3);
+    JobBoard(std::string("Survival: ") + SvAt(g_sv.loc).name, "", JB_SURVIVAL, {{"PLAYER", 0.f}, {"WAVES", 0.6f}, {"KILLS", 0.75f}, {"CASH", 0.9f}}, rows, 3);
 }
 
 // ---- each frame
@@ -381,7 +398,7 @@ static void SvMemberWaveTick() {   // the host's game owns the enemies: count ou
 }
 static void SvWaveTick() {
     if (SvMember()) { SvMemberWaveTick(); return; }
-    const SvLoc &l = SV_LOCS[g_sv.loc];
+    const SvLoc &l = SvAt(g_sv.loc);
     int me = Me();
     // the dead: kills (ours when we were the source), blips off; stragglers far away or stuck for long are dropped
     for (size_t i = 0; i < g_sv.peds.size();) {
@@ -400,8 +417,8 @@ static void SvWaveTick() {
     // spawn in trickles: up to 6 + wave/2 alive at a time; cars from wave 3, the helicopter on waves 5 and 10
     int maxAlive = std::min(12, 6 + g_sv.wave / 2);
     if (g_sv.spawned < g_sv.total && (int)g_sv.peds.size() < maxAlive && Now() >= g_sv.nextSpawn) {
-        if ((g_sv.wave == 5 || g_sv.wave == 10) && !g_sv.heli && g_sv.spawned >= g_sv.total / 2) SvSpawnHeli();
-        else if (g_sv.wave >= 3 && g_sv.spawned > 0 && Rand(3) == 0 && g_sv.total - g_sv.spawned >= 3) SvSpawnCar();
+        if ((!SvMap() || SvMap()->helis) && (g_sv.wave == 5 || g_sv.wave == 10) && !g_sv.heli && g_sv.spawned >= g_sv.total / 2) SvSpawnHeli();
+        else if ((!SvMap() || SvMap()->cars) && g_sv.wave >= 3 && g_sv.spawned > 0 && Rand(3) == 0 && g_sv.total - g_sv.spawned >= 3) SvSpawnCar();
         else SvSpawnFoot(std::min(3, std::min(maxAlive - (int)g_sv.peds.size(), g_sv.total - g_sv.spawned)));
         g_sv.nextSpawn = Now() + 2500;
     }
@@ -438,8 +455,8 @@ static void SvTick() {
         if (g_sv.lastCount >= 0) N(N_DRAW_SCALEFORM_MOVIE_FULLSCREEN, g_sv.countdownMovie, 255, 255, 255, 255, 0);
         if (left <= 0) {   // on the ground now that it has loaded (placed while flying in, it may not have been yet)
             Vec3 p = Pos(me); float gz = 0.f;
-            if (NB(N<int>(N_GET_GROUND_Z_FOR_3D_COORD, p.x, p.y, p.z + 3.f, &gz, 0, 0)) && std::fabs(gz - p.z) < 25.f) N(N_SET_ENTITY_COORDS, me, p.x, p.y, gz + 0.5f, 0, 0, 0, 0);
-            else if (NB(N<int>(N_GET_GROUND_Z_FOR_3D_COORD, p.x, p.y, SV_LOCS[g_sv.loc].z + 10.f, &gz, 0, 0))) N(N_SET_ENTITY_COORDS, me, p.x, p.y, gz + 0.5f, 0, 0, 0, 0);
+            if (NB(N<int>(N_GET_GROUND_Z_FOR_3D_COORD, p.x, p.y, p.z + (g_sv.loc >= JOB_TEST_ID ? 0.3f : 3.f), &gz, 0, 0)) && std::fabs(gz - p.z) < 25.f) N(N_SET_ENTITY_COORDS, me, p.x, p.y, gz + 0.5f, 0, 0, 0, 0);
+            else if (NB(N<int>(N_GET_GROUND_Z_FOR_3D_COORD, p.x, p.y, SvAt(g_sv.loc).z + 10.f, &gz, 0, 0))) N(N_SET_ENTITY_COORDS, me, p.x, p.y, gz + 0.5f, 0, 0, 0, 0);
             N(N_FREEZE_ENTITY_POSITION, me, 0); SvStartWave(1);
         }
         return;
@@ -455,7 +472,7 @@ static void SvTick() {
     N(N_SET_PLAYER_WANTED_LEVEL, Player(), 0, 0); N(N_SET_PLAYER_WANTED_LEVEL_NOW, Player(), 0);
     if (LO().setRespawnPoint && g_sv.phase != SVP_RESULTS) {   // down: back on your feet near the spot, not at a hospital
         static int nextAt = 0;
-        if (Now() >= nextAt) { const SvLoc &l = SV_LOCS[g_sv.loc]; LO().setRespawnPoint(l.x, l.y, l.z + 0.5f, 0.f, 8000); nextAt = Now() + 3000; }
+        if (Now() >= nextAt) { const SvLoc &l = SvAt(g_sv.loc); LO().setRespawnPoint(l.x, l.y, l.z + 0.5f, 0.f, 8000); nextAt = Now() + 3000; }
     }
     if (g_sv.phase == SVP_WAVE || g_sv.phase == SVP_BREAK) {
         if (Dead(me) && SvSharedHost() && g_sv.phase == SVP_WAVE) {   // down, but our game runs the crew's enemies: the wave goes on
@@ -469,19 +486,19 @@ static void SvTick() {
             if (g_sv.solo) { SvFinish(); return; }
             Notify("~r~You're down.~s~ You'll be back for the next wave if your crew survives it.");
         } else {
-            const SvLoc &l = SV_LOCS[g_sv.loc];
+            const SvLoc &l = SvAt(g_sv.loc);
             if (Pos(me).z < l.z - 20.f && !InAnyVehicle()) { Log("survival: fell through the map (z %.0f), back in the area", Pos(me).z); SvPlaceInArea(); }
             float d = std::hypot(Pos(me).x - l.x, Pos(me).y - l.y);
             if (d > l.r * 1.4f) {
                 if (!g_sv.outside) g_sv.outside = Now();
                 int left = 10 - (Now() - g_sv.outside) / 1000;
-                Text("Get back to the survival area: " + std::to_string(std::max(0, left)), 0.5f, 0.85f, 0.5f, 4, 255, 80, 80, 255, 0, 1.f, true);
+                OutOfArea("Return to the ~y~survival area.", left);
                 if (left <= 0) { g_sv.outside = 0; SvPlaceInArea(); }
             } else g_sv.outside = 0;
         }
     }
     if (g_sv.phase == SVP_WAVE) SvWaveTick();
-    if (g_sv.phase == SVP_DOWN && !Dead(me)) Text("You're down: back in for the next wave.", 0.5f, 0.85f, 0.45f, 4, 255, 255, 255, 255, 0, 1.f, true);
+    if (g_sv.phase == SVP_DOWN && !Dead(me)) Spinner("Back in for the next wave");
     if (g_sv.solo && g_sv.phase == SVP_BREAK) {
         if (g_sv.wave >= SV_WAVES) { SvFinish(); return; }
         if (!g_sv.breakUntil) g_sv.breakUntil = Now() + SV_BREAK_MS;
@@ -514,14 +531,14 @@ static bool SvMenu(const Frame &f, std::string &title, std::string &sub, std::ve
             }});
             return true;
         }
-        for (int i = 0; i < NSV_LOCS; ++i) items.push_back({SV_LOCS[i].name, ">", "Ten waves of enemies. Paid by the waves you survive.", [i] { Open((MenuId)SV_LOC, i); }});
+        for (int i : SvIds()) items.push_back({SvAt(i).name, ">", "Ten waves of enemies. Paid by the waves you survive.", [i] { Open((MenuId)SV_LOC, i); }});
         return true;
     }
     case SV_LOC: {
         int l = f.param;
-        title = SV_LOCS[l].name; sub = "SURVIVAL";
+        title = SvAt(l).name; sub = "SURVIVAL";
         items.push_back({"Play", Money(SV_PAYOUT) + " for 10 waves", "The survival's lobby: alone or with the other players.", [l] { CloseMenu(); OpenSvCorona(l); }});
-        items.push_back({"Set GPS", "", "", [l] { N(N_SET_NEW_WAYPOINT, SV_LOCS[l].x, SV_LOCS[l].y); CloseMenu(); }});
+        items.push_back({"Set GPS", "", "", [l] { N(N_SET_NEW_WAYPOINT, SvAt(l).x, SvAt(l).y); CloseMenu(); }});
         return true;
     }
     }

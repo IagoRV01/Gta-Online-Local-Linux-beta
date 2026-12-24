@@ -61,8 +61,9 @@ No Rockstar servers, no Internet and no third-party accounts: everything lives o
   are not copied.
 - It only works with GTA V Legacy **1.0.3889**, not with GTA V Enhanced.
 - Online's jobs are recreations, not Rockstar's originals.
-- The author's own map (Isla Neón, Hawick Gardens, the Mile High Club tower and their flats) is not published, because it
-  has parts made from the game's files. Without it, the mod shows nothing that depends on that map.
+- The author's own map (Isla Neón, Hawick Gardens, the Mile High Club tower and their flats) is published as source, in
+  `island-builder/`. The finished pack is not, because it has parts made from the game's files: you build it from your
+  own game (`island-builder/docs/README.md` says what is missing). Without it, the mod shows nothing that depends on it.
 
 ## GodEye: the session seen (and played) from a browser
 
@@ -131,7 +132,8 @@ You need Windows with:
 export W64DEVKIT=/c/path/to/w64devkit/bin   # or put its bin/ on the PATH
 ./build.sh          # tests + LocalOnline.asi + LocalOnlineServer.exe + netprobe.exe
 ./build.sh gori     # GoriOnline.asi
-./build.sh godeye   # GodEye.exe
+./build.sh godeye   # GodEye.exe (needs Rust)
+./build.sh link     # LocalOnlineLink.dll, friends over the internet (needs Rust)
 ```
 
 The binaries end up in `build/`. Neither Visual Studio nor the ScriptHookV SDK is needed: the `.asi` files link
@@ -143,12 +145,16 @@ ScriptHookV at run time with `GetProcAddress`.
 client/gta-plugin/   LocalOnline.asi (C++20)
 client/linux/        deploy.sh: copies the client to a Linux PC over SSH
 gori-online/         GoriOnline.asi (C++20) and its data generators (tools/)
+island-builder/      the program that writes the map pack: Isla Neón, Hawick, the Mile High Club, their interiors (C#)
+island-builder/GoriBrowser/   the web browser of the computers inside the game (Rust + CEF)
+apps/                the Windows apps, host and launcher (Rust)
+link/                the private server over the internet, without open ports (Rust + iroh)
 server/              LocalOnlineServer.exe, the SQLite schema and Windows scripts
 shared/              the network protocol and code shared by client and server
 config/              server.example.toml and client.example.toml
 tests/               unit tests (they run on every ./build.sh)
 tools/netprobe/      the network test client
-godeye/              GodEye: backend (Node.js), web app, GodEye.exe launcher, Cloudflare Worker, Zorua sprites
+godeye/              GodEye: GodEye.exe (Rust: web server and launcher), web app, Cloudflare Worker, Zorua sprites
 tools/godeye-map/    makes GodEye's 2D/3D maps from your game files (never published)
 docs/                the installation guide and the technical docs
 third_party/         ENet and SQLite (see THIRD_PARTY.md)

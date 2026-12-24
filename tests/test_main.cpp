@@ -496,12 +496,20 @@ static void TestWorld() {
         wire::Reader ra(wa.Bytes().data(), wa.Size());
         GodEyeActionMsg b;
         CHECK(GetHeader(ra, h) && h.type == MsgType::GodEyeAction && Get(ra, b) && b.kind == kGeTraffic && b.value == kTrafficAllRed && b.durationMs == 60000 && b.text == "hack");
+        a.kind = kGeMark; a.value = 0; a.text = "100.0 -200.5 Meet here";   // GodEye 2
+        wire::Writer wm; Put(wm, a);
+        wire::Reader rm(wm.Bytes().data(), wm.Size());
+        CHECK(GetHeader(rm, h) && Get(rm, b) && b.kind == kGeMark && b.text == a.text);
+        a.kind = kGeHeal + 1;
+        wire::Writer wn; Put(wn, a);
+        wire::Reader rn(wn.Bytes().data(), wn.Size());
+        CHECK(GetHeader(rn, h) && !Get(rn, b));
         a.kind = kGeWanted; a.value = 6;   // no six stars
         wire::Writer wc;
         Put(wc, a);
         wire::Reader rc(wc.Bytes().data(), wc.Size());
         CHECK(GetHeader(rc, h) && !Get(rc, b));
-        a.kind = 9; a.value = 0;           // unknown kind
+        a.kind = 40; a.value = 0;          // unknown kind
         wire::Writer wd;
         Put(wd, a);
         wire::Reader rd(wd.Bytes().data(), wd.Size());
@@ -636,6 +644,35 @@ static void TestWorld() {
         wire::Writer wb2; Put(wb2, st);
         wire::Reader rb2(wb2.Bytes().data(), wb2.Size());
         CHECK(GetHeader(rb2, h) && !Get(rb2, so));
+        {   // v18: which scenario, what it says, aiming without firing, a vehicle's state and its whole look
+            PopEntity q; q.id = 9; q.kind = kPopPed; q.model = 0x22; q.flags = kPopScenario | kPopExtra | kPopAiming | kPopArmed | kPopAction | kPopHasDesc;
+            q.scen = 165; q.say = kSayScared; q.aim = {5.f, 6.f, 7.f}; q.weapon = 0x1B06D571; q.act = kActParachute; q.actArg = 1; q.money = 42;
+            PopEntity car; car.id = 10; car.kind = kPopVehicle; car.model = 0x33; car.rot = {0.f, 0.f, 0.f, 1.f}; car.flags = kPopExtra | kPopHasDesc | kPopBurning;
+            car.doorsOpen = 0x05; car.doorsOff = 0x10; car.tyres = 0x81; car.windows = 0x42; car.vstate = kVsRoofDown | kVsAlarm; car.trailer = 77;
+            car.tint = 2; car.dirt = 9; car.wheelType = 7; car.extras = 0x4002; car.plate = "ABC"; car.mods = {{11, 3}, {48, 0}};
+            PopEntity plain = q; plain.id = 11; plain.flags = 0;   // no flags: none of it travels
+            PopStateMsg n; n.seq = 1; n.e = {q, car, plain};
+            wire::Writer wn; Put(wn, n);
+            wire::Reader rn(wn.Bytes().data(), wn.Size()); PopStateMsg no;
+            CHECK(GetHeader(rn, h) && Get(rn, no) && no.e.size() == 3);
+            CHECK(no.e[0].scen == 165 && no.e[0].say == kSayScared && no.e[0].aim.y == 6.f && no.e[0].act == kActParachute && no.e[0].actArg == 1 && no.e[0].money == 42);
+            const PopEntity &c = no.e[1];
+            CHECK(c.doorsOpen == 0x05 && c.doorsOff == 0x10 && c.tyres == 0x81 && c.windows == 0x42 && c.vstate == (kVsRoofDown | kVsAlarm) && c.trailer == 77 && (c.flags & kPopBurning));
+            CHECK(c.tint == 2 && c.dirt == 9 && c.wheelType == 7 && c.extras == 0x4002 && c.plate == "ABC" && c.mods.size() == 2 && c.mods[1][0] == 48 && c.mods[1][1] == 0);
+            CHECK(no.e[2].scen == 0 && no.e[2].say == 0 && no.e[2].act == 0 && no.e[2].money == 0);
+            n.e[1].mods.assign(60, {1, 1});   // too many mods: cut on the way out
+            wire::Writer wm; Put(wm, n);
+            wire::Reader rm(wm.Bytes().data(), wm.Size());
+            CHECK(GetHeader(rm, h) && Get(rm, no) && no.e[1].mods.size() == kMaxPopMods);
+            n.e[0].say = 99;   // not a kind of talk: refused
+            wire::Writer wy; Put(wy, n);
+            wire::Reader ry(wy.Bytes().data(), wy.Size());
+            CHECK(GetHeader(ry, h) && !Get(ry, no));
+            for (size_t cut = 1; cut < wn.Size(); cut += 7) {   // a cut packet never passes
+                wire::Reader rc(wn.Bytes().data(), wn.Size() - cut); PopStateMsg x;
+                CHECK(!(GetHeader(rc, h) && Get(rc, x)));
+            }
+        }
     }
     // Maze Bank transaction log
     {   // co-op jobs (v9)
@@ -763,7 +800,22 @@ static void TestVehicles() {
     CHECK(GetHeader(rl, h) && Get(rl, l2) && l2.vehicles.size() == 2 && l2.vehicles[1] == "{\"a\":1}");
 }
 
+static void TestCreations() {   // the Creator's jobs: publish, list, data, and what must be refused
+    using namespace proto;
+    Header h;
+    CreationPublishMsg p{"r65a1-B_2", "race", "My Race", std::string(kMaxCreationData, 'x')}, p2;
+    { wire::Writer w; Put(w, p); wire::Reader r(w.Bytes().data(), w.Size()); CHECK(GetHeader(r, h) && Get(r, p2) && p2.id == p.id && p2.title == "My Race" && p2.data.size() == kMaxCreationData); }
+    for (const char *bad : {"", "../x", "a b", "a.xml", "c:\\x"}) { CHECK(!CreationIdOk(bad)); p.id = bad; wire::Writer w; Put(w, p); wire::Reader r(w.Bytes().data(), w.Size()); CHECK(GetHeader(r, h) && !Get(r, p2)); }
+    p.id = "ok"; p.kind = "heist"; { wire::Writer w; Put(w, p); wire::Reader r(w.Bytes().data(), w.Size()); CHECK(GetHeader(r, h) && !Get(r, p2)); }
+    CreationListMsg l, l2; for (int i = 0; i < 300; ++i) l.list.push_back({"id" + std::to_string(i), "survival", "Title", "Gori", (uint32_t)i});
+    { wire::Writer w; Put(w, l); wire::Reader r(w.Bytes().data(), w.Size()); CHECK(GetHeader(r, h) && Get(r, l2) && l2.list.size() == 300 && l2.list[299].rev == 299 && l2.list[7].author == "Gori"); }
+    CreationDataMsg d{"ok", 5, "<Race/>"}, d2;
+    { wire::Writer w; Put(w, d); wire::Reader r(w.Bytes().data(), w.Size()); CHECK(GetHeader(r, h) && Get(r, d2) && d2.rev == 5 && d2.data == "<Race/>"); wire::Reader cut(w.Bytes().data(), w.Size() - 3); CHECK(GetHeader(cut, h) && !Get(cut, d2)); }
+    CreationResultMsg q{1, "ok", ""}, q2; { wire::Writer w; Put(w, q); wire::Reader r(w.Bytes().data(), w.Size()); CHECK(GetHeader(r, h) && Get(r, q2) && q2.ok == 1 && q2.id == "ok"); }
+}
+
 int main() {
+    TestCreations();
     TestVehicles();
     TestWorld();
     TestInterp();

@@ -46,14 +46,15 @@ static CoronaDef RaceCorona(int idx, int clsForced = -1) {   // clsForced: a mem
     d.desc = (r.desc.empty() ? std::string(r.laps ? "A circuit race." : "A point-to-point race.") : r.desc) +
              (r.transforms.empty() ? "" : "  Transform race: purple checkpoints change your vehicle.") + "  Paid by position.";
     d.community = r.type.empty();
+    d.author = r.author;
     d.theme = 1; d.maxPlayers = 8; d.payout = 12000;
     Vec3 t = r.trigger.x != 0.f ? r.trigger : (r.grid.empty() ? Pos(Me()) : r.grid[0].first);
     d.at = t;
-    bool transform = !r.transforms.empty();
+    bool transform = !r.transforms.empty() || RaceOwnClass(r);   // no class to choose
     // Online's race lobby: laps, weather, time of day, traffic, catch up, slipstream, vehicle class, vehicle
     if (r.laps) { CoronaOpt o{"Laps", {}, std::clamp(r.defLaps > 0 ? r.defLaps - 1 : 2, 0, 9), "How many laps."}; for (int i = 1; i <= 10; ++i) o.values.push_back(std::to_string(i)); d.opts.push_back(o); }
-    d.opts.push_back({"Weather", {RACE_WEATHER, RACE_WEATHER + 7}, 0, "Current keeps the session's weather."});
-    d.opts.push_back({"Time of Day", {RACE_TOD, RACE_TOD + 4}, 0, "Current keeps the session's time."});
+    d.opts.push_back({"Weather", {RACE_WEATHER, RACE_WEATHER + 7}, r.weather, "Current keeps the session's weather."});
+    d.opts.push_back({"Time of Day", {RACE_TOD, RACE_TOD + 4}, r.tod, "Current keeps the session's time."});
     d.opts.push_back({"Traffic", {RACE_TRAFFIC, RACE_TRAFFIC + 4}, 0, "The ambient traffic on the route."});
     d.opts.push_back({"Catch Up", {"Off", "On"}, 0, "Racers behind the leader get a little more power (online)."});
     d.opts.push_back({"Slipstream", {"Off", "On"}, 1, "Driving close behind another car gives you its slipstream."});
@@ -84,10 +85,11 @@ static void OpenRaceCorona(int idx) { if (idx >= 0 && idx < (int)g_raceList.size
 
 // ---- Survival: the location's ten waves
 static CoronaDef SvCorona(int loc) {
-    const SvLoc &l = SV_LOCS[loc];
+    const SvLoc &l = SvAt(loc);
     CoronaDef d;
     d.title = std::string("Survival: ") + l.name;
     d.desc = "Ten waves of enemies, each harder than the last. Paid by the waves you survive (" + Money(SV_PAYOUT) + " for all ten). Dying alone ends it.";
+    if (loc >= JOB_TEST_ID) if (JobMap *m = JobMapOf(loc, true)) { d.community = true; d.author = m->author; if (!m->desc.empty()) d.desc = m->desc; }
     d.theme = 3; d.maxPlayers = 4; d.payout = SV_PAYOUT;
     d.at = V3(l.x, l.y, l.z);
     d.onPlay = [loc](const std::vector<int> &) { SvHost(loc, true); };
@@ -101,14 +103,16 @@ static void OpenSvCorona(int loc) { OpenCorona(SvCorona(loc)); }
 
 // ---- Deathmatch: time limit, weapons (needs other players)
 static CoronaDef DmCorona(int arena) {
-    const DmArena &a = DM_ARENAS[arena];
+    const DmArena &a = DmAt(arena);
     CoronaDef d;
     d.title = std::string("Deathmatch: ") + a.name;
     d.desc = "Every player for themselves. Most kills wins; paid by position.";
+    JobMap *own = arena >= JOB_TEST_ID ? JobMapOf(arena, false) : nullptr;
+    if (own) { d.community = true; d.author = own->author; if (!own->desc.empty()) d.desc = own->desc; }
     d.theme = 2; d.maxPlayers = 8; d.payout = 10000; d.solo = false;
     d.at = V3(a.x, a.y, a.z);
-    d.opts.push_back({"Time Limit", {"5 min", "10 min", "15 min"}, 1, ""});
-    d.opts.push_back({"Weapons", {DM_LOADOUT_NAMES[0], DM_LOADOUT_NAMES[1], DM_LOADOUT_NAMES[2]}, 1, "Given to everyone (with full armor) at every spawn."});
+    d.opts.push_back({"Time Limit", {"5 min", "10 min", "15 min"}, own ? own->minutes / 5 - 1 : 1, ""});
+    d.opts.push_back({"Weapons", {DM_LOADOUT_NAMES[0], DM_LOADOUT_NAMES[1], DM_LOADOUT_NAMES[2]}, own ? own->loadout : 1, "Given to everyone (with full armor) at every spawn."});
     d.openLobby = [arena](const std::vector<int> &sel) { DmHost(arena, 5 * (sel[0] + 1), sel[1]); return g_dm.phase == DP_LOBBY; };
     d.startLobby = [] { DmHostStart(); };
     d.cancelLobby = [] { if (LO().jobUpdate) LO().jobUpdate(COOP_CLOSED, 0, 0, 0, 0, ""); g_dm = DmRun(); };
@@ -196,8 +200,8 @@ static bool CoronaFromKey(const std::string &key, CoronaDef &out) {
     if (f.size() < 2) return false;
     int a = std::atoi(f[1].c_str()), b = f.size() > 2 ? std::atoi(f[2].c_str()) : 0;
     if (f[0] == "c" && a >= 0 && a < NCONTACTS && b >= 0 && b < CONTACTS[a].count) { out = ContactCorona(a, b); return true; }
-    if (f[0] == "s" && a >= 0 && a < NSV_LOCS) { out = SvCorona(a); return true; }
-    if (f[0] == "d" && a >= 0 && a < NDM_ARENAS) { out = DmCorona(a); return true; }
+    if (f[0] == "s" && SvOk(a)) { out = SvCorona(a); return true; }
+    if (f[0] == "d" && DmOk(a)) { out = DmCorona(a); return true; }
     if (f[0] == "a") { out = AwCorona(); return true; }
     if (f[0] == "h" && a >= 0 && a < NHEISTS && b >= 0 && b < HEISTS[a].stages) { out = HeistCorona(a, b); return true; }
     if (f[0] == "r" && f.size() > 2) {

@@ -45,7 +45,22 @@
       "weather": 25,
       "time": 25,
       "notify": 10,
-      "camera": 0
+      "camera": 0,
+      "drone": 400,
+      "rcbomb": 600,
+      "taxis": 350,
+      "freerc": 150,
+      "freeknoway": 100,
+      "heli": 300,
+      "spikes": 200,
+      "emp": 250,
+      "brakes": 200,
+      "jam": 120,
+      "swarm": 350,
+      "drop": 200,
+      "mark": 0,
+      "heal": 50,
+      "move": 0
     },
     "daily": {
       "blackout": 3,
@@ -53,8 +68,77 @@
       "wanted": 10,
       "traffic": 10,
       "alert": 10,
-      "event": 5
+      "event": 5,
+      "drone": 5,
+      "rcbomb": 3,
+      "taxis": 5,
+      "freerc": 10,
+      "freeknoway": 10,
+      "heli": 5,
+      "spikes": 8,
+      "emp": 6,
+      "brakes": 6,
+      "jam": 8,
+      "swarm": 4,
+      "drop": 6,
+      "heal": 10
     },
+    "puzzles": {
+      "traffic": {
+        "kind": "sequence",
+        "level": 1
+      },
+      "wanted": {
+        "kind": "sequence",
+        "level": 2
+      },
+      "roadblock": {
+        "kind": "route",
+        "level": 1
+      },
+      "blackout": {
+        "kind": "route",
+        "level": 2
+      },
+      "heli": {
+        "kind": "scan",
+        "level": 2
+      },
+      "spikes": {
+        "kind": "scan",
+        "level": 1
+      },
+      "emp": {
+        "kind": "memory",
+        "level": 2
+      },
+      "brakes": {
+        "kind": "scan",
+        "level": 2
+      },
+      "jam": {
+        "kind": "memory",
+        "level": 1
+      },
+      "swarm": {
+        "kind": "any",
+        "level": 2
+      },
+      "drone": {
+        "kind": "sequence",
+        "level": 2
+      },
+      "rcbomb": {
+        "kind": "route",
+        "level": 2
+      },
+      "taxis": {
+        "kind": "route",
+        "level": 1
+      }
+    },
+    "bountyMinutes": 3,
+    "bountyRate": 1.5,
     "adminPlays": true
   }
 }

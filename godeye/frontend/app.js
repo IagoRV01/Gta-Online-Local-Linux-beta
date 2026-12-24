@@ -80,21 +80,77 @@ const ROAD_STYLE = [   // dirt, street, main, motorway: colour, width at 1 px/m,
   ["#c98a45", 8, 1.3, 0.0],
 ];
 
-// ---- the satellite map (tools/godeye-sat): the game's own models seen from above, in 256 px tiles of 1 to 32 m a
-// pixel. The sea is transparent; tiles load as the view needs them, a coarser level fills in meanwhile.
-let satIndex = null;
+// ---- the satellite map (tools/godeye-sat): the game's own models seen from above, in 256 px tiles of 0.5 to 32 m
+// a pixel. The sea is transparent; tiles load as the view needs them, a coarser level fills in meanwhile.
+let satIndex = null, T_SAT = 256;   // T_SAT: metres along a level 0 tile (index.json's base: 0.5 m a pixel, 1 before 2026-12-22)
 const satImgs = new Map();   // "L/tx_ty" -> Image
 (async () => {
   try {
     const r = await fetch("data/sat/index.json", { cache: "no-cache" });
     if (!r.ok) return;
     const j = await r.json();
+    T_SAT = 256 * (j.base ?? 1);
     satIndex = { ...j, sets: j.tiles.map((l) => new Set(l)) };
     $("lySatRow").hidden = false;
     $("lyRoads").checked = false;   // the picture shows the roads; the drawn network is there to switch on
     baseDirty = true;
+    buildCoast().catch(() => {});
   } catch { /* no satellite map: the terrain shading stays */ }
 })();
+
+// ---- the sea (2026-12-22): how far every spot of it lies from land, taken from the satellite map itself (its sea is
+// see-through), so the water runs from turquoise shallows to deep blue round every coast and island. The 2D map draws
+// `coast.img`; the 3D map's sea reads `coast.dist` (map3d.js).
+let coast = null;   // {x0, y0, w, h, px, dist: Uint8Array (sqrt of the distance over COAST_MAX, rows from the south), img}
+const COAST_MAX = 2000, SEA_STOPS = [[0, 86, 168, 172], [30, 56, 144, 160], [110, 32, 114, 144], [380, 21, 88, 126], [1200, 15, 68, 110], [2000, 13, 62, 102]];
+async function buildCoast() {
+  const lv = satIndex.levels - 2, S = T_SAT * 2 ** lv, px = S / 256;   // 16 m a pixel
+  const keys = [...satIndex.sets[lv]].map((k) => k.split("_").map(Number));
+  if (!keys.length) return;
+  const X0 = Math.min(...keys.map((k) => k[0])) - 1, X1 = Math.max(...keys.map((k) => k[0])) + 2, Y0 = Math.min(...keys.map((k) => k[1])) - 1, Y1 = Math.max(...keys.map((k) => k[1])) + 2;
+  const w = (X1 - X0) * 256, h = (Y1 - Y0) * 256;
+  const c = document.createElement("canvas"); c.width = w; c.height = h;
+  const g = c.getContext("2d", { willReadFrequently: true });
+  await Promise.all(keys.map(([tx, ty]) => new Promise((done) => {
+    const img = new Image();
+    img.onload = () => { g.drawImage(img, (tx - X0) * 256, (Y1 - 1 - ty) * 256); done(); };
+    img.onerror = done;
+    img.src = `data/sat/${lv}/${tx}_${ty}.webp?v=${satIndex.built}`;
+  })));
+  const id = g.getImageData(0, 0, w, h), a = id.data, n = w * h, d = new Float32Array(n);
+  for (let i = 0; i < n; i++) d[i] = a[i * 4 + 3] > 100 ? 0 : 1e6;
+  // a rock out at sea has no beach round it: land smaller than about 4 hectares counts as 100 m out
+  const seen = new Uint8Array(n), stack = [], small = 40000 / (px * px);
+  for (let i = 0; i < n; i++) {
+    if (d[i] || seen[i]) continue;
+    const part = [];
+    stack.push(i); seen[i] = 1;
+    while (stack.length) {
+      const j = stack.pop(); if (part.length < small) part.push(j);
+      for (const k of [j - 1, j + 1, j - w, j + w]) if (k >= 0 && k < n && !seen[k] && d[k] === 0) { seen[k] = 1; stack.push(k); }
+    }
+    if (part.length < small) for (const j of part) d[j] = 100;
+  }
+  // two sweeps (a chamfer): each pixel takes its nearest neighbours' distance and one step
+  const D1 = px, D2 = px * Math.SQRT2;
+  for (let y = 1; y < h; y++) for (let x = 1, i = y * w + 1; x < w - 1; x++, i++) if (d[i]) d[i] = Math.min(d[i], d[i - 1] + D1, d[i - w] + D1, d[i - w - 1] + D2, d[i - w + 1] + D2);
+  for (let y = h - 2; y >= 0; y--) for (let x = w - 2, i = y * w + x; x > 0; x--, i--) if (d[i]) d[i] = Math.min(d[i], d[i + 1] + D1, d[i + w] + D1, d[i + w + 1] + D2, d[i + w - 1] + D2);
+  const dist = new Uint8Array(n), ramp = new Uint8Array(256 * 3);
+  for (let v = 0; v < 256; v++) {
+    const m = (v / 255) ** 2 * COAST_MAX, k = Math.max(1, SEA_STOPS.findIndex((q) => q[0] >= m)), p = SEA_STOPS[k - 1], q = SEA_STOPS[k], f = Math.min(1, (m - p[0]) / (q[0] - p[0]));
+    for (let j = 0; j < 3; j++) ramp[v * 3 + j] = p[j + 1] + (q[j + 1] - p[j + 1]) * f;
+  }
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x, v = Math.round(Math.sqrt(Math.min(1, d[i] / COAST_MAX)) * 255);
+      dist[(h - 1 - y) * w + x] = v;
+      a[i * 4] = ramp[v * 3]; a[i * 4 + 1] = ramp[v * 3 + 1]; a[i * 4 + 2] = ramp[v * 3 + 2]; a[i * 4 + 3] = 255;
+    }
+  g.putImageData(id, 0, 0);
+  coast = { x0: X0 * S, y0: Y0 * S, w, h, px, dist, img: c };
+  baseDirty = true;
+  view3d?.coastReady();
+}
 function satTile(L, tx, ty) {
   const key = `${L}/${tx}_${ty}`;
   let img = satImgs.get(key);
@@ -103,12 +159,12 @@ function satTile(L, tx, ty) {
     img.onload = () => { baseDirty = true; };
     img.src = `data/sat/${key}.webp?v=${satIndex.built}`;
     satImgs.set(key, img);
-    if (satImgs.size > 900) satImgs.delete(satImgs.keys().next().value);   // forget the oldest
+    if (satImgs.size > 700) satImgs.delete(satImgs.keys().next().value);   // forget the oldest
   }
   return img.complete && img.naturalWidth ? img : null;
 }
 function drawSat(c) {
-  const s = view.s, want = Math.log2(1 / (s * view.dpr));
+  const s = view.s, want = Math.log2(1 / (s * view.dpr * (satIndex.base ?? 1)));
   const L = Math.max(0, Math.min(satIndex.levels - 1, Math.floor(want)));
   const [x0, y1] = toWorld(0, 0), [x1, y0] = toWorld(view.w, view.h);
   c.imageSmoothingEnabled = true;
@@ -125,16 +181,22 @@ function drawSat(c) {
       }
   }
 }
-const T_SAT = 256;
 
 function drawBase() {
   const c = bctx, s = view.s;
   if (view.w < 1 || view.h < 1 || !(s > 0)) return;   // a hidden pane has no size yet: nothing to draw
   c.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
   const sat = satIndex && $("lySat").checked;
-  c.fillStyle = sat ? "#0e4a6b" : "#0a1a28";   // with the satellite map, the sea is sea blue
+  c.fillStyle = sat ? "#0d3e66" : "#0a1a28";   // with the satellite map, the sea is sea blue
   c.fillRect(0, 0, view.w, view.h);
-  if (sat) drawSat(c);
+  if (sat) {
+    if (coast) {
+      const [sx, sy] = toScreen(coast.x0, coast.y0 + coast.h * coast.px);
+      c.imageSmoothingEnabled = true;
+      c.drawImage(coast.img, sx, sy, coast.w * coast.px * s, coast.h * coast.px * s);
+    }
+    drawSat(c);
+  }
   else if (map && terrain && $("lyTerrain").checked) {
     const g = map.grid;
     const [sx, sy] = toScreen(g.x0, g.y0 + g.h * g.cell);
@@ -290,6 +352,8 @@ function sampleAt(e, t) {
 
 function drawPlayers(now) {
   const c = ctx, t = now - INTERP_DELAY;
+  if (typeof drawPlaces === "function") drawPlaces();
+  if (typeof rewind !== "undefined" && rewind) { drawRewind(); return; }   // places.js
   for (const [id, e] of players) {
     if (!e.info.playing) continue;
     const p = sampleAt(e, t);
@@ -458,6 +522,7 @@ function connect() {
       cameraGadgets(m.cameras || [], now);
       if (typeof onCameras === "function") onCameras(m.cameras || [], m.cctv || []);
       if (typeof onGameEvent === "function") onGameEvent(m.gameEvent || null);
+      if (typeof onPlaces === "function") onPlaces(m.places);
     } else if (m.t === "tel") {
       need2d = true;
       for (const [id, l] of Object.entries(m.looks || {})) looks.set(Number(id), l);
@@ -470,6 +535,7 @@ function connect() {
       if (m.players.length || m.gone.length) listDirty = true;
     } else if (m.t === "event" && typeof onGodEyeEvent === "function") onGodEyeEvent(m.entry);
     else if (m.t === "game" && typeof onGameEvent === "function") onGameEvent(m.event);
+    else if (m.t === "places" && typeof onPlaces === "function") onPlaces(m.places);
     else if (m.t === "drive" && typeof onDrive === "function") onDrive(m.drive);
   };
   ws.onclose = () => {
@@ -549,7 +615,7 @@ function frame(now) {
   }
   if (baseDirty) { baseDirty = false; drawBase(); }
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.drawImage(baseCanvas, 0, 0);
+  if (baseCanvas.width && baseCanvas.height) ctx.drawImage(baseCanvas, 0, 0);   // 0 while the window is hidden
   ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
   drawPlayers(now);
 }

@@ -1,0 +1,15 @@
+[workspace]
+members = ["ui", "host", "client"]
+resolver = "2"
+
+[profile.release]
+opt-level = 3
+codegen-units = 8
+strip = true
+
+[profile.dev]
+debug = 0
+opt-level = 1
+[profile.dev.package."*"]
+debug = 0
+opt-level = 2

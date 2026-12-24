@@ -33,7 +33,8 @@
 #include "nativehashes.h"
 #include "vehicles_data.h"
 #include "island_data.h"
-#include "island_map.h"
+#include "island_life.h"
+#include "acts_data.h"
 #include "mhc_data.h"
 #include "mhc_hide.h"
 #include "dc_data.h"
@@ -140,6 +141,18 @@ static bool Exists(int e) { return e != 0 && NB(N<int>(N_DOES_ENTITY_EXIST, e));
 static bool Dead(int e) { return NB(N<int>(N_IS_ENTITY_DEAD, e, 0)); }
 static bool InAnyVehicle() { return NB(N<int>(N_IS_PED_IN_ANY_VEHICLE, Me(), 0)); }
 static int MyVehicle() { return InAnyVehicle() ? N<int>(N_GET_VEHICLE_PED_IS_IN, Me(), 0) : 0; }
+// the frontend's buttons (group 2), also while a screen of ours has every control disabled: a menu reads its own buttons there
+static bool PadJust(int c) { return NB(N<int>(N_IS_CONTROL_JUST_PRESSED, 2, c)) || NB(N<int>(N_IS_DISABLED_CONTROL_JUST_PRESSED, 2, c)); }
+static bool PadHeld(int c) { return NB(N<int>(N_IS_CONTROL_PRESSED, 2, c)) || NB(N<int>(N_IS_DISABLED_CONTROL_PRESSED, 2, c)); }
+static bool g_padLog = false;   // test: "padlog 1"
+static void PadLogTick() {
+    if (!g_padLog) return;
+    static int was[230] = {};
+    for (int c = 187; c <= 217; ++c) {
+        int v = (NB(N<int>(N_IS_CONTROL_PRESSED, 2, c)) ? 1 : 0) | (NB(N<int>(N_IS_DISABLED_CONTROL_PRESSED, 2, c)) ? 2 : 0) | (PadJust(c) ? 4 : 0);
+        if (v != was[c]) { Log("pad: control %d %d -> %d (frame %d)", c, was[c], v, N<int>(N_GET_FRAME_COUNT)); was[c] = v; }
+    }
+}
 static bool JustPressed(int control) { return NB(N<int>(N_IS_CONTROL_JUST_PRESSED, 0, control)); }
 static bool UsingPad() { return !NB(N<int>(N_IS_USING_KEYBOARD_AND_MOUSE, 2)); }
 // the lift's second choice, the garage: INPUT_CONTEXT_SECONDARY (Q, D-pad left). It was CELLPHONE_RIGHT, which on a pad
@@ -153,7 +166,38 @@ static bool GarageKeyPressed() {
 }
 static const char *GARAGE_HELP = "~n~Press ~INPUT_CONTEXT_SECONDARY~ to go to the garage.";
 
+// what a contact says (`Lester: "..."`) comes as a text message, with their picture, name and subject, as Online's do
+static bool ContactSays(const std::string &text) {
+    struct Who { const char *name, *pic, *sub; };
+    static const Who WHO[] = {
+        {"Lester", "CHAR_LESTER", "Heist"}, {"Merryweather", "CHAR_MP_MERRYWEATHER", "Merryweather Security"}, {"Salvage Yard", "CHAR_YUSUF", "Vehicle Robbery"},
+        {"Bail Office", "CHAR_MAUDE", "Bounty"}, {"Garment Factory", "CHAR_AGENT", "The FIB Files"}, {"~b~Knoway~s~", "CHAR_TAXI", "Your ride"},
+    };
+    for (const Who &w : WHO) {
+        size_t n = std::strlen(w.name);
+        if (text.compare(0, n, w.name) || text.compare(n, 2, ": ")) continue;
+        N(N_REQUEST_STREAMED_TEXTURE_DICT, w.pic, 0);
+        std::string pic = NB(N<int>(N_HAS_STREAMED_TEXTURE_DICT_LOADED, w.pic)) ? w.pic : "";
+        for (int i = 0; pic.empty() && i < 20; ++i) { Wait(25); if (NB(N<int>(N_HAS_STREAMED_TEXTURE_DICT_LOADED, w.pic))) pic = w.pic; }
+        if (pic.empty()) return false;
+        std::string t = text.substr(n + 2), who = w.name;
+        if (t.size() > 1 && t.front() == '"' && t.back() == '"') t = t.substr(1, t.size() - 2);
+        if (who[0] == '~') who = who.substr(3, who.size() - 6);
+        N(N_BEGIN_TEXT_COMMAND_THEFEED_POST, t.size() > 95 ? "TWOSTRINGS" : "STRING");
+        size_t cut = t.size();
+        if (t.size() > 95) { cut = t.rfind(' ', 94); if (cut == std::string::npos) cut = 94; else ++cut; }
+        N(N_ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME, t.substr(0, cut).c_str());
+        if (cut < t.size()) N(N_ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME, t.substr(cut, 99).c_str());
+        N(N_END_TEXT_COMMAND_THEFEED_POST_MESSAGETEXT, pic.c_str(), pic.c_str(), 1, 1, who.c_str(), w.sub);
+        N(N_END_TEXT_COMMAND_THEFEED_POST_TICKER, 0, 1);
+        N(N_SET_STREAMED_TEXTURE_DICT_AS_NO_LONGER_NEEDED, w.pic);
+        N(N_PLAY_SOUND_FRONTEND, -1, "Text_Arrive_Tone", "Phone_SoundSet_Default", 0);
+        return true;
+    }
+    return false;
+}
 static void Notify(const std::string &text) {
+    if (text.size() > 8 && text.find(": ") < 24 && ContactSays(text)) return;
     N(N_BEGIN_TEXT_COMMAND_THEFEED_POST, "STRING");
     N(N_ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME, text.c_str());
     N<int>(N_END_TEXT_COMMAND_THEFEED_POST_TICKER, 0, 1);
@@ -163,7 +207,9 @@ static void Subtitle(const std::string &text, int ms) {
     N(N_ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME, text.c_str());
     N(N_END_TEXT_COMMAND_PRINT, ms, 1);
 }
+static int g_helpFrame = -9;      // the last frame somebody showed a help text
 static void Help(const char *text) {
+    g_helpFrame = N<int>(N_GET_FRAME_COUNT);
     // a text component holds 99 characters: longer help goes in up to three, cut between the ~tokens~
     std::string s(text);
     std::vector<std::string> parts;
@@ -276,18 +322,58 @@ static void DeleteEntity(int &e) {
     e = 0;
 }
 
-// Big Online-style message ("HEIST PASSED", "WASTED"...)
-static int g_shard = 0, g_shardUntil = 0;
-static void Shard(const std::string &title, const std::string &sub) {
-    g_shard = N<int>(N_REQUEST_SCALEFORM_MOVIE, "MP_BIG_MESSAGE_FREEMODE");
-    for (int i = 0; i < 40 && !NB(N<int>(N_HAS_SCALEFORM_MOVIE_LOADED, g_shard)); ++i) Wait(25);
-    N<int>(N_BEGIN_SCALEFORM_MOVIE_METHOD, g_shard, "SHOW_SHARD_WASTED_MP_MESSAGE");
+// Online's big messages, with its own movies and its own way out (the shard folds away in its colour):
+//   SH_BIG  MP_BIG_MESSAGE_FREEMODE, across the screen: a wave, the end of something
+//   SH_MID  MIDSIZED_MESSAGE, the freemode one: something delivered, sold, bought, a point scored
+//   SH_RANK the rank up one, on Online's blue
+enum { SH_AUTO, SH_BIG, SH_MID, SH_RANK };
+static int g_shard = 0, g_shardMid = 0, g_shardBig = 0, g_shardUntil = 0, g_shardOut = 0, g_shardColour = 0; static bool g_shardLeaving = false;
+static int ShardColour(const std::string &t) {   // the HUD colour of its leading ~x~
+    if (t.size() < 3 || t[0] != '~') return 2;
+    switch (t[1]) { case 'g': return 18; case 'r': return 6; case 'y': return 12; case 'b': return 116; case 'o': return 15; case 'p': return 21; default: return 2; }
+}
+static void Shard(const std::string &title, const std::string &sub, int style = SH_AUTO, int back = 116) {
+    if (style == SH_AUTO) {
+        static const char *MID[] = {"DELIVERED", "PURCHASED", "SOLD", "COMPLETE", "COLLECTED", "SALVAGED", "CAPTURED", "SCORED", "SABOTAGE", "GOAL", "ROUND", "LUCKY WHEEL", "ARENA WAR", "BOOM"};
+        style = SH_BIG;
+        for (auto m : MID) if (title.find(m) != std::string::npos) style = SH_MID;
+    }
+    int &movie = style == SH_MID ? g_shardMid : g_shardBig;
+    if (!movie || !NB(N<int>(N_HAS_SCALEFORM_MOVIE_LOADED, movie))) movie = N<int>(N_REQUEST_SCALEFORM_MOVIE, style == SH_MID ? "MIDSIZED_MESSAGE" : "MP_BIG_MESSAGE_FREEMODE");
+    for (int i = 0; i < 40 && !NB(N<int>(N_HAS_SCALEFORM_MOVIE_LOADED, movie)); ++i) Wait(25);
+    g_shard = movie; g_shardColour = ShardColour(title); g_shardLeaving = false;
+    N<int>(N_BEGIN_SCALEFORM_MOVIE_METHOD, movie, style == SH_MID ? "SHOW_SHARD_MIDSIZED_MESSAGE" : style == SH_RANK ? "SHOW_SHARD_RANKUP_MP_MESSAGE" : "SHOW_SHARD_WASTED_MP_MESSAGE");
     N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_TEXTURE_NAME_STRING, title.c_str());
     N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_TEXTURE_NAME_STRING, sub.c_str());
+    if (style == SH_MID) { N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_INT, 2); N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_BOOL, 1); N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_BOOL, sub.size() < 60 ? 0 : 1); }
+    if (style == SH_RANK) N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_INT, back);   // its background: Online's blue
     N(N_END_SCALEFORM_MOVIE_METHOD);
-    g_shardUntil = Now() + 6000;
+    g_shardUntil = Now() + (style == SH_MID ? 5500 : 6000); g_shardOut = g_shardUntil - 600;
+    if (style == SH_MID) N(N_PLAY_SOUND_FRONTEND, -1, "Shard_Appear", "GTAO_FM_Events_Soundset", 0);
 }
-static void DrawShard() { if (g_shard && Now() < g_shardUntil) N(N_DRAW_SCALEFORM_MOVIE_FULLSCREEN, g_shard, 255, 255, 255, 255, 0); }
+static void DrawShard() {
+    int now = Now();
+    if (!g_shard) return;
+    if (now >= g_shardUntil) { N(N_SET_SCALEFORM_MOVIE_AS_NO_LONGER_NEEDED, &g_shard); if (g_shardMid) { N(N_SET_SCALEFORM_MOVIE_AS_NO_LONGER_NEEDED, &g_shardMid); } g_shard = g_shardMid = g_shardBig = 0; return; }
+    if (now >= g_shardOut && !g_shardLeaving) {
+        g_shardLeaving = true;
+        N<int>(N_BEGIN_SCALEFORM_MOVIE_METHOD, g_shard, "SHARD_ANIM_OUT");
+        N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_INT, g_shardColour); N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_FLOAT, 0.33f);
+        N(N_END_SCALEFORM_MOVIE_METHOD);
+        if (g_shard == g_shardMid) N(N_PLAY_SOUND_FRONTEND, -1, "Shard_Disappear", "GTAO_FM_Events_Soundset", 0);
+    }
+    N(N_DRAW_SCALEFORM_MOVIE_FULLSCREEN, g_shard, 255, 255, 255, 255, 0);
+}
+// Online's wait notice, bottom right with the turning wheel: call it every frame while it lasts
+static std::string g_spinText; static int g_spinAt = 0;
+static void Spinner(const std::string &text) {
+    if (text != g_spinText || !NB(N<int>(N_BUSYSPINNER_IS_ON))) {
+        N(N_BEGIN_TEXT_COMMAND_BUSYSPINNER_ON, "STRING"); N(N_ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME, text.c_str()); N(N_END_TEXT_COMMAND_BUSYSPINNER_ON, 4);
+        g_spinText = text;
+    }
+    g_spinAt = Now();
+}
+static void SpinnerTick() { if (!g_spinText.empty() && Now() - g_spinAt > 250) { N(N_BUSYSPINNER_OFF); g_spinText.clear(); } }
 // the SPIN_THE_WHEEL test movie (stw command), drawn full screen while it is on
 static int g_stw = 0, g_stwUntil = 0;
 static int g_stwRt = 0, g_stwRtFull = 1; static bool g_stwRtOn = false;   // stw rt <name>: drawn on that named render target instead (the VIP box's roulette screen); stw rtmode 0|1
@@ -364,9 +450,9 @@ static const InteriorDef INTERIORS[] = {
      "Entity_Set_Standard_Office;Entity_Set_Wpaper_8;Entity_Set_Moving;Entity_Set_Tint_AG;Entity_Set_Spare_Seats;Entity_Set_Player_Seats;Entity_Set_Player_Desk"},
     {"penthouse", 976.64f, 70.30f, 115.16f, 0.f, "vw_casino_penthouse",
      "Set_Pent_Tint_Shell:1;Set_Pent_Pattern_01:1;Set_Pent_Spa_Bar_Open;Set_Pent_Media_Bar_Open;Set_Pent_Dealer"},
-    {"kosatka", 1561.0f, 405.0f, -48.5f, 0.f, "", "entity_set_weapons;entity_set_guide;entity_set_hatch_lights_on"},
+    {"kosatka", 1560.9f, 387.6f, -50.68f, 180.f, "", "entity_set_weapons;entity_set_guide;entity_set_hatch_lights_on"},
     // special vehicles (am_mp_armory_aircraft / am_mp_hacker_truck / am_mp_armory_truck): where GTA Online puts you inside
-    {"avenger", 527.08f, 4752.23f, -70.0f, 89.25f, "", "SHELL_TINT:1;CONTROL_1;CONTROL_2;CONTROL_3;WEAPONS_MOD;VEHICLE_MOD;touch_screen;thruster_dock"},
+    {"avenger", -872.92f, -2767.77f, -50.0f, 89.25f, "", "SHELL_TINT:1;CONTROL_1;CONTROL_2;CONTROL_3;WEAPONS_MOD;VEHICLE_MOD;touch_screen;thruster_dock"},
     {"terrorbyte", -1419.86f, -3012.39f, -80.0f, 91.44f, "", "Int_03_ba_Design_01;Int_03_ba_Tint:1;Int_03_ba_Light_Rig1;Int_03_ba_drone;Int_03_ba_weapons_mod;Int_03_ba_bikemod"},
     {"moc", 1103.57f, -2996.5f, -40.0f, 180.f, "", ""},
     {"mansion1", 543.85f, 712.75f, 201.0f, 0.f, "m25_2_ch2_04_mansion_interior_a;m25_2_ch2_04_mansion_interior_b;m25_2_ch2_04_mansion_interior_c", MANSION_SETS},
@@ -389,6 +475,7 @@ static const InteriorDef INTERIORS[] = {
     {"salvage", 1088.0f, -2275.0f, -49.0f, 0.f, "", "set_car_lift_01_down;set_car_lift_02_down;set_mechanic_upgrade;set_safe_upgrade;set_tint_b"},   // m23_2_dlc_int_salvage
     {"bailoffice", 563.6f, -2690.1f, -49.2f, 0.f, "", "set_staff_upgrade"},   // m24_1_dlc_int_bounty: the office floor (a storeroom below at -53.8)
     {"garment", 746.0f, -993.0f, -46.0f, 0.f, "", ""},             // m24_2_int_hacker_basement (the Hacker Den)
+    {"breakaway", 2.70f, -667.02f, 16.13f, 180.f, "FINBANK", ""},   // the Union Depository's vault: Project Breakaway (DarnellInc.inc)
     {"carwash", 13.5f, -1397.1f, -74.0f, 0.f, "", "set_carwash_tints"},              // m25_1_int_tycoon_car_wash
     {"weedshop", -1161.9f, -1538.6f, -49.0f, 0.f, "", "!set_heli;!set_heli_tint;set_smoke;set_smoke_tint"},   // m25_1_int_tycoon_smoke_heli: Smoke on the Water's half
     {"helitours", -1161.9f, -1538.6f, -49.0f, 0.f, "", "!set_smoke;!set_smoke_tint;set_heli;set_heli_tint"},    // the same MLO dressed as Higgins Helitours
@@ -412,9 +499,6 @@ static const char *WORLD_IPLS =
     "gr_case6_bunkerclosed;gr_case7_bunkerclosed;gr_case9_bunkerclosed;gr_case10_bunkerclosed;gr_case11_bunkerclosed;"
     "xm_hatch_closed;xm_siloentranceclosed_x17;xm_bunkerentrance_door;xm_hatches_terrain;xm_hatches_terrain_lod;"
     "tr_tuner_shop_burton;tr_tuner_shop_mesa;tr_tuner_shop_mission;tr_tuner_shop_rancho;tr_tuner_shop_strawberry;"
-    "hei_carrier;hei_carrier_int1;hei_carrier_int2;hei_carrier_int3;hei_carrier_int4;hei_carrier_int5;hei_carrier_int6;hei_carrier_lodlights;"
-    "hei_yacht_heist;hei_yacht_heist_bar;hei_yacht_heist_bar_lod;hei_yacht_heist_bedrm;hei_yacht_heist_bedrm_lod;hei_yacht_heist_bridge;"
-    "hei_yacht_heist_bridge_lod;hei_yacht_heist_enginrm;hei_yacht_heist_enginrm_lod;hei_yacht_heist_lod;hei_yacht_heist_lounge;hei_yacht_heist_lounge_lod;hei_yacht_heist_slod;"
     "m23_1_legacy_fixes;h4_ch2_mansion_final;"
     "apa_ch2_04_mansion_shared;apa_ch2_04_mansion_private;apa_ch2_04_mansion_furniture;apa_ch2_04_mansion_firepit;apa_ch2_04_mansion_railings_p;"
     "m25_2_east_mansion_gym;m25_2_east_dog_house;m25_2_mansion_props;hei_ch1_roads_mansion;apa_ch2_04_mansion_shared_distantlights;apa_ch2_04_mansion_shared_lodlights;"
@@ -422,7 +506,7 @@ static const char *WORLD_IPLS =
     "hei_ch1_06e_mansion_railings_p;m25_2_mansion_gym;m25_2_dog_house;hei_ch1_06e_mansion_shared_distantlights;hei_ch1_06e_mansion_shared_lodlights;"
     "hei_ch1_09_mansion_shared;hei_ch1_09_mansion_private;hei_ch1_09_mansion_furniture;hei_ch1_09_mansion_firepit;hei_ch1_09_mansion_railings_p;"
     "m25_2_tongva_mansion_gym;m25_2_tongva_dog_house;hei_ch1_09_mansion_shared_distantlights;hei_ch1_09_mansion_shared_lodlights;"
-    "m26_1_mp2026_01_additions_exterior;m26_1_mp2026_01_additions_exterior_cctv;m26_1_mp2026_01_additions_kortz_lowerbarriers;"
+    "m26_1_mp2026_01_additions_exterior;m26_1_mp2026_01_additions_exterior_cctv;"
     // the newer businesses' exteriors (Ventures.inc): salvage yard signs, bail office fronts, the garment factory door, money fronts
     "m23_2_cs1_05_reds;m23_2_cs4_11_reds;m23_2_id2_04_reds;m23_2_sc1_03_reds;m23_2_sp1_03_reds;"
     "m24_1_bailoffice_davis;m24_1_bailoffice_delperro;m24_1_bailoffice_missionrow;m24_1_bailoffice_paletobay;m24_1_bailoffice_vinewood;"
@@ -434,18 +518,18 @@ enum PType { T_APT, T_HOUSE, T_MANSION, T_PENTHOUSE, T_OFFICE, T_CLUB, T_METH, T
              T_SALVAGE, T_BAIL, T_GARMENT, T_CARWASH, T_WEEDSHOP, T_HELITOURS, T_ARENAWS, T_WAREHOUSE, T_COUNT };
 struct TypeInfo { const char *label; int blip, colour, garage; bool residence, business; };
 static const TypeInfo TYPES[T_COUNT] = {
-    {"Apartments", 40, 0, 10, true, false}, {"Houses", 40, 0, 10, true, false}, {"Mansions", 40, 46, 20, true, false},
-    {"Casino Penthouse", 40, 46, 10, true, false}, {"Executive Offices", 475, 0, 60, false, true}, {"MC Clubhouses", 492, 0, 10, false, false},
+    {"Apartments", 40, 0, 10, true, false}, {"Houses", 40, 0, 10, true, false}, {"Mansions", 948, 0, 20, true, false},
+    {"Casino Penthouse", 40, 0, 10, true, false}, {"Executive Offices", 475, 0, 60, false, true}, {"MC Clubhouses", 492, 0, 10, false, false},
     {"Meth Labs", 499, 0, 0, false, true}, {"Weed Farms", 496, 0, 0, false, true}, {"Cocaine Lockups", 497, 0, 0, false, true},
     {"Counterfeit Cash Factories", 500, 0, 0, false, true}, {"Document Forgery Offices", 498, 0, 0, false, true},
     {"Bunkers", 557, 0, 0, false, true}, {"Hangars", 569, 0, 0, false, true}, {"Facilities", 590, 0, 0, false, false},
     {"Nightclubs", 614, 0, 20, false, true}, {"Arcades", 740, 0, 0, false, true}, {"Auto Shops", 779, 0, 10, false, true},
     {"Agency", 826, 0, 20, false, true}, {"Vehicle Warehouses", 524, 0, 0, false, true}, {"Kosatka", 760, 0, 0, false, false},
-    {"Isla Neon Villa", 40, 27, 8, true, false}, {"Garages", 357, 0, 10, false, false},
-    {"Data Centers", 521, 3, 15, false, true},
-    {"Salvage Yards", 68, 0, 10, false, true}, {"Bail Offices", 303, 0, 0, false, true}, {"Garment Factory", 521, 0, 0, false, true},
-    {"Hands On Car Wash", 100, 0, 0, false, true}, {"Smoke on the Water", 140, 2, 0, false, true}, {"Higgins Helitours", 43, 0, 0, false, true},
-    {"Arena Workshop", 643, 17, 0, false, false},
+    {"Isla Neon Villa", 40, 0, 8, true, false}, {"Garages", 357, 0, 10, false, false},
+    {"Data Centers", 521, 0, 15, false, true},
+    {"Salvage Yards", 867, 0, 10, false, true}, {"Bail Offices", 893, 0, 0, false, true}, {"Garment Factory", 900, 0, 0, false, true},
+    {"Hands On Car Wash", 931, 0, 0, false, true}, {"Smoke on the Water", 925, 0, 0, false, true}, {"Higgins Helitours", 928, 0, 0, false, true},
+    {"Arena Workshop", 643, 0, 0, false, false},
     {"Special Cargo Warehouses", 473, 0, 0, false, true},   // bought on the SecuroServ computer (BizApps.inc), like GTA Online
 };
 // ob: index in O_BUILDINGS (GTA Online building: exact entrances/exits), -1 = Gori Online's own placement.
@@ -584,6 +668,7 @@ struct GVeh { std::string prop, model, plate, data; };
 static std::vector<GVeh> g_garage;
 static std::vector<std::string> g_props;       // owned property names
 static std::string g_spawnProp;
+static int g_armors[5] = {0};   // body armor carried
 static int g_rp = 0, g_snacks[3] = {5, 2, 1}, g_char = 1, g_playMin = 0, g_heistReadyAt = 0;
 static bool g_starter = false, g_optMpMap = true, g_optIsland = true;
 static int g_hideJobs = 0;   // Map Blip Options > Jobs: bit 0 races, 1 survivals, 2 deathmatches hidden on the map
@@ -592,6 +677,7 @@ static std::vector<BizState> g_biz;
 static const int NHEISTS = 8;
 static int g_heistStage[NHEISTS] = {0};
 static int g_heistCut[NHEISTS] = {25, 25, 25, 25, 25, 25, 25, 25};
+static bool g_ctlBusy = false;   // Controls.inc
 static int g_noPauseUntil = 0;   // Esc closed a screen of ours: it would open the pause menu as it's let go
 static int g_heistCutsX = 0;   // the setups' end scenes you have watched: bit (heist * 6 + stage), HeistCuts.inc
 static int g_heistCuts = 0;   // Online's heist scenes you have watched: bit (heist * 3 + which), HeistCuts.inc
@@ -600,6 +686,7 @@ static int g_lastHeistPay = -1;   // the leader's cut of the finale just passed 
 // Island colours (logical colour -> stunt prop tint index), tunable in GoriOnline.ini ("tints=")
 static int g_bestTrial = 0;   // Isla Neon time trial record (ms)
 static int g_chips = 0;       // Diamond Casino chips
+static long long g_bonusNext = 0;   // the cashier's daily chips (unix time)
 static long long g_wheelNext = 0;   // Lucky Wheel: next spin allowed (unix time)
 static std::map<std::string, int> g_cust;
 static std::string g_yachtName;   // the Super Yacht's name (Docktease)   // property upgrades: "Property|Category" -> option
@@ -616,6 +703,11 @@ static bool YouActive();
 static bool YouSetData(const std::string &text);
 static bool YouGetData(std::string &text);
 static std::string g_outfit[6];   // the wardrobe's saved outfits (AptActs.inc)
+static void BtSave(std::string &out);   // Boutiques.inc: what you bought
+static void BtLoad(const std::string &v);
+static std::string g_wornSaved;   // the clothes bought as they were last sent to the server
+static std::vector<std::string> g_recentJobs;   // the keys of the last jobs played, the newest first (the pause menu's Recently Played Jobs)
+static std::string g_orgCeoName, g_orgMcName;   // the names of your organisation and your club (Org.inc)
 static std::string Serialize() {
     std::string out;
     char b[512];
@@ -623,11 +715,16 @@ static std::string Serialize() {
                   g_rp, g_snacks[0], g_snacks[1], g_snacks[2], g_char, g_starter ? 1 : 0, g_spawnProp.c_str(), g_playMin, g_heistReadyAt,
                   g_optMpMap ? 1 : 0, g_optIsland ? 1 : 0, g_bestTrial);
     out += b;
-    std::snprintf(b, sizeof b, "chips=%d\nwheelnext=%lld\n", g_chips, g_wheelNext);
+    std::snprintf(b, sizeof b, "chips=%d\nwheelnext=%lld\nbonusnext=%lld\n", g_chips, g_wheelNext, g_bonusNext);
     out += b;
+    if (!g_orgCeoName.empty()) out += "orgname=" + g_orgCeoName + "\n";
+    if (!g_orgMcName.empty()) out += "mcname=" + g_orgMcName + "\n";
     if (!g_yachtName.empty()) out += "yachtname=" + g_yachtName + "\n";
     for (auto &c : g_cust) out += "cust=" + c.first + "|" + std::to_string(c.second) + "\n";
     for (int i = 0; i < NHEISTS; ++i) if (g_heistStage[i]) out += "heist=" + std::to_string(i) + "|" + std::to_string(g_heistStage[i]) + "\n";
+    if (!g_profileYou) BtSave(out);   // on the server it has a key of its own (YouSetData): the value of one key ends at 24 KB
+    { char b[80]; std::snprintf(b, sizeof b, "armors=%d,%d,%d,%d,%d\n", g_armors[0], g_armors[1], g_armors[2], g_armors[3], g_armors[4]); out += b; }
+    if (!g_recentJobs.empty()) { out += "recent="; for (auto &k : g_recentJobs) out += k + ";"; out += "\n"; }
     if (g_hideJobs) out += "hidejobs=" + std::to_string(g_hideJobs) + "\n";
     if (g_heistCuts) out += "heistcuts=" + std::to_string(g_heistCuts) + "\n";
     if (g_heistCutsX) out += "heistcutsx=" + std::to_string(g_heistCutsX) + "\n";
@@ -667,7 +764,12 @@ static void LoadText(const std::string &text) {
         size_t eq = s.find('=');
         if (eq == std::string::npos) continue;
         std::string k = s.substr(0, eq), v = s.substr(eq + 1);
+        if (k == "worn") BtLoad(v);
+        if (k == "recent") { g_recentJobs = Split(v, ';'); g_recentJobs.erase(std::remove(g_recentJobs.begin(), g_recentJobs.end(), std::string()), g_recentJobs.end()); }
+        if (k == "orgname") g_orgCeoName = v;
+        if (k == "mcname") g_orgMcName = v;
         if (k == "rp") g_rp = std::atoi(v.c_str());
+        else if (k == "armors") { auto p = Split(v, ','); for (int i = 0; i < 5 && i < (int)p.size(); ++i) g_armors[i] = std::max(0, std::min(10, std::atoi(p[i].c_str()))); }
         else if (k == "snacks") { auto p = Split(v, ','); for (int i = 0; i < 3 && i < (int)p.size(); ++i) g_snacks[i] = std::atoi(p[i].c_str()); }
         else if (k == "char") g_char = std::atoi(v.c_str());
         else if (k == "starter") g_starter = v == "1";
@@ -683,6 +785,7 @@ static void LoadText(const std::string &text) {
             size_t q = v.rfind('|'), c = v.find('|');
             if (q != std::string::npos) g_cust[Renamed(v.substr(0, c)) + v.substr(c, q - c)] = std::atoi(v.c_str() + q + 1);
         }
+        else if (k == "bonusnext") g_bonusNext = std::atoll(v.c_str());
         else if (k == "wheelnext") g_wheelNext = std::atoll(v.c_str());
         else if (k == "yachtname") g_yachtName = v;
         else if (k == "outfit") { size_t b = v.find('|'); int i = std::atoi(v.c_str()); if (b != std::string::npos && i >= 0 && i < 6) g_outfit[i] = v.substr(b + 1); }
@@ -728,11 +831,13 @@ static void Load() {
 }
 // Everything a profile holds, back to a brand-new player (the display options are not per profile).
 static void ResetState() {
-    g_garage.clear(); g_props.clear(); g_spawnProp.clear(); g_biz.clear(); g_cust.clear(); g_unsets.clear(); g_yachtName.clear();
-    g_rp = 0; g_snacks[0] = 5; g_snacks[1] = 2; g_snacks[2] = 1; g_playMin = 0; g_heistReadyAt = 0; g_starter = false;
+    g_garage.clear(); g_props.clear(); g_spawnProp.clear(); g_biz.clear(); g_cust.clear(); g_unsets.clear(); g_yachtName.clear(); g_orgCeoName.clear(); g_orgMcName.clear();
+    g_rp = 0; for (int &x : g_armors) x = 0; g_snacks[0] = 5; g_snacks[1] = 2; g_snacks[2] = 1; g_playMin = 0; g_heistReadyAt = 0; g_starter = false;
     for (int i = 0; i < NHEISTS; ++i) g_heistStage[i] = 0;
-    g_bestTrial = 0; g_chips = 0; g_wheelNext = 0;
+    g_bestTrial = 0; g_chips = 0; g_wheelNext = g_bonusNext = 0;
     for (auto &o : g_outfit) o.clear();
+    BtLoad(""); g_wornSaved = "?";   // another character: sent again with the next save
+    g_recentJobs.clear();
 }
 
 // Cash of the current story character (Michael/Franklin/Trevor), like the SP HUD shows
@@ -745,6 +850,7 @@ static uint32_t CashStat() { char b[32]; std::snprintf(b, sizeof b, "SP%d_TOTAL_
 // GTA Local Online: while its freemode "YOU" character is the player, money belongs to that
 // character (LocalOnline.asi keeps it), never to the story character. Resolved lazily by name.
 struct LocalOnlineApi {
+    void (*share)(int, bool) = nullptr;   // our own peds / cars that the others see as ambient (Isla Neón)
     bool (*isYou)() = nullptr;
     long long (*getMoney)() = nullptr;
     bool (*addMoney)(long long, const char *) = nullptr;
@@ -780,6 +886,13 @@ struct LocalOnlineApi {
     unsigned (*getSession)() = nullptr;
     int (*getPlayerName)(char *, int) = nullptr;
     void (*highlightPlayer)(unsigned, int) = nullptr;
+    int (*infoState)() = nullptr;
+    void (*setNameTags)(int) = nullptr;   // API v20: off under a full-screen page
+    void (*setPlayerOrg)(unsigned, int, int, const char *) = nullptr;   // API v20: the colour of a player's organisation (Org.inc)
+    bool (*publishCreation)(const char *, const char *, const char *, const char *) = nullptr;   // API v20: the Creator's jobs (JobCreator.inc)
+    bool (*deleteCreation)(const char *) = nullptr;
+    int (*getCreations)(char *, int) = nullptr, (*creationResult)(char *, int) = nullptr;
+    int (*getLook)(char *, int) = nullptr; bool (*setLook)(const char *, bool) = nullptr;   // API v19: hair, face and tattoos (Boutiques.inc)
     bool (*adoptOutfit)() = nullptr;                               // API v8: the outfit worn now becomes the character's (AptActs.inc wardrobe)
     bool (*sendPlayerMessage)(unsigned, const char *, const char *) = nullptr;   // API v9: player messages (Buzzer.inc)
     int (*takePlayerMessages)(char *, int) = nullptr;
@@ -796,6 +909,7 @@ static LocalOnlineApi &LO() {
         api.tried = true;
         if (HMODULE h = GetModuleHandleA("LocalOnline.asi")) {
             api.isYou = (bool (*)())GetProcAddress(h, "LocalOnline_IsYouActive");
+            api.share = (void (*)(int, bool))GetProcAddress(h, "LocalOnline_ShareEntity");
             api.getMoney = (long long (*)())GetProcAddress(h, "LocalOnline_GetMoney");
             api.addMoney = (bool (*)(long long, const char *))GetProcAddress(h, "LocalOnline_AddMoney");
             if (!api.isYou || !api.getMoney || !api.addMoney) api.isYou = nullptr;
@@ -836,6 +950,16 @@ static LocalOnlineApi &LO() {
             api.getSession = (unsigned (*)())GetProcAddress(h, "LocalOnline_GetSession");
             api.getPlayerName = (int (*)(char *, int))GetProcAddress(h, "LocalOnline_GetPlayerName");
             api.highlightPlayer = (void (*)(unsigned, int))GetProcAddress(h, "LocalOnline_HighlightPlayer");
+            api.infoState = (int (*)())GetProcAddress(h, "LocalOnline_InfoState");
+            api.setNameTags = (void (*)(int))GetProcAddress(h, "LocalOnline_SetNameTags");
+            api.setPlayerOrg = (void (*)(unsigned, int, int, const char *))GetProcAddress(h, "LocalOnline_SetPlayerOrg");
+            api.publishCreation = (bool (*)(const char *, const char *, const char *, const char *))GetProcAddress(h, "LocalOnline_PublishCreation");
+            api.deleteCreation = (bool (*)(const char *))GetProcAddress(h, "LocalOnline_DeleteCreation");
+            api.getCreations = (int (*)(char *, int))GetProcAddress(h, "LocalOnline_GetCreations");
+            api.creationResult = (int (*)(char *, int))GetProcAddress(h, "LocalOnline_CreationResult");
+            if (!api.publishCreation || !api.deleteCreation || !api.getCreations || !api.creationResult) api.publishCreation = nullptr, api.getCreations = nullptr;
+            api.getLook = (int (*)(char *, int))GetProcAddress(h, "LocalOnline_GetLook");
+            api.setLook = (bool (*)(const char *, bool))GetProcAddress(h, "LocalOnline_SetLook");
             api.adoptOutfit = (bool (*)())GetProcAddress(h, "LocalOnline_AdoptOutfit");
             api.sendPlayerMessage = (bool (*)(unsigned, const char *, const char *))GetProcAddress(h, "LocalOnline_SendPlayerMessage");
             api.takePlayerMessages = (int (*)(char *, int))GetProcAddress(h, "LocalOnline_TakePlayerMessages");
@@ -851,7 +975,12 @@ static LocalOnlineApi &LO() {
     return api;
 }
 static bool YouActive() { return LO().isYou && LO().isYou(); }
-static bool YouSetData(const std::string &text) { return LO().setData && LO().setData("gorionline", text.c_str()); }
+static bool YouSetData(const std::string &text) {
+    if (!LO().setData) return false;
+    std::string worn; BtSave(worn);
+    if (worn != g_wornSaved && LO().setData("gorionline.worn", worn.c_str())) g_wornSaved = worn;
+    return LO().setData("gorionline", text.c_str());
+}
 static bool YouGetData(std::string &text) {
     text.clear();
     if (!LO().getData) return false;
@@ -861,6 +990,14 @@ static bool YouGetData(std::string &text) {
     LO().getData("gorionline", &buf[0], n + 1);
     buf.resize((size_t)n);
     text = buf;
+    int w = LO().getData("gorionline.worn", nullptr, 0);   // the clothes bought (older profiles have them inside the main text)
+    if (w > 0) {
+        std::string t((size_t)w + 1, '\0');
+        LO().getData("gorionline.worn", &t[0], w + 1);
+        t.resize((size_t)w);
+        if (!text.empty() && text.back() != '\n') text += '\n';
+        text += t;
+    }
     return true;
 }
 // Like GTA Online: the internet and phone pay from the bank; shops take cash first, then the bank.
@@ -936,23 +1073,25 @@ static void RankBarShow(int fromRp, int toRp, int ms) {
     for (int l = l0; l <= l1 && l < l0 + 20; ++l)                                    // one segment per rank crossed, like Online
         RankBarCall("SET_RANK_SCORES", {RpFor(l), RpFor(l + 1), l == l0 ? fromRp : RpFor(l), l == l1 ? toRp : RpFor(l + 1), l, 100});
 }
-static int g_zHeldSince = 0;
+static int g_zWas = 0;
 static void RankTick() {
     if (g_rbFrom >= 0 && RankBarReady()) RankBarShow(g_rbFrom, g_rbTo, g_rbMs);
-    // Z / d-pad down (INPUT_MULTIPLAYER_INFO): GTA Online shows the rank bar while you hold it
-    bool z = NB(N<int>(N_IS_CONTROL_PRESSED, 0, 20)) || NB(N<int>(N_IS_DISABLED_CONTROL_PRESSED, 0, 20));
-    if (z && !g_menuOpen) {
-        if (!g_zHeldSince || Now() - g_zHeldSince > 3500) { g_zHeldSince = Now(); RankBarShow(g_rp, g_rp, 4000); }
-    } else g_zHeldSince = 0;
+    // Z / d-pad down (INPUT_MULTIPLAYER_INFO): the rank bar is up with the player list and the big radar (the client's hud.cpp)
+    int st = LO().infoState ? LO().infoState() : 0;
+    if (st && !g_zWas) RankBarShow(g_rp, g_rp, 10000);
+    else if (!st && g_zWas && RankBarReady()) RankBarCall("REMOVE", {});
+    g_zWas = st;
 }
+static bool g_jobTest = false;   // a job played from the Creator to try it: no pay, RP or records
 static void GiveRP(int amount, const char *reason) {
+    if (g_jobTest) return;
     int before = g_rp;
     g_rp += amount;
     g_rankShowUntil = Now() + 5000;
     RankBarShow(before, g_rp, 5000);
     int lvl = LevelOf(g_rp);
-    if (lvl > g_lastLevel) { g_lastLevel = lvl; Subtitle("~b~RANK UP~s~ - Rank " + std::to_string(lvl), 4000); Sound("RANK_UP", "HUD_AWARDS"); }
-    if (reason) Notify("~b~+" + std::to_string(amount) + " RP~s~ " + reason);
+    if (lvl > g_lastLevel) { g_lastLevel = lvl; Shard("RANK UP", "You are now rank " + std::to_string(lvl), SH_RANK, 116); Sound("RANK_UP", "HUD_AWARDS"); }
+    if (reason && !g_rbAskedAt) Notify("~b~+" + std::to_string(amount) + " RP~s~ " + reason);   // Online says nothing: its rank bar shows it
     Save();
 }
 static void DrawRank(bool force) {
@@ -968,12 +1107,15 @@ static void DrawRank(bool force) {
 }
 
 // ---------------------------------------------------------------- Teleport + interiors
+// the camera behind you and level, as Online leaves it after every move (a fall behind the fade tipped it over the roof)
+static void CamBehind() { N(N_SET_GAMEPLAY_CAM_RELATIVE_HEADING, 0.f); N(N_SET_GAMEPLAY_CAM_RELATIVE_PITCH, 0.f, 1.f); }
 static void Teleport(float x, float y, float z, float heading) {
     int me = Me();
     int mover = InAnyVehicle() ? MyVehicle() : me;
     bool sky = g_jobSky;   // in the middle of Online's job transition: the flight hides the move
     if (!sky) { N(N_DO_SCREEN_FADE_OUT, 500); Wait(600); }
     N(N_SET_ENTITY_COORDS, mover, x, y, z + 50.f, 0, 0, 0, 0);
+    N(N_FREEZE_ENTITY_POSITION, mover, 1);
     N(N_REQUEST_COLLISION_AT_COORD, x, y, z);
     // the ground right under the point first: a door's own height (2026-11-23: leaving the casino the probe from 50 m up
     // found the canopy over its doors and put you on the roof); from above only when there is nothing near the point
@@ -984,9 +1126,11 @@ static void Teleport(float x, float y, float z, float heading) {
         if (NB(N<int>(N_GET_GROUND_Z_FOR_3D_COORD, x, y, z + 2.5f, &low, 0, 0)) && std::fabs(low - z) < 4.f) { gz = low; break; }
         if (NB(N<int>(N_GET_GROUND_Z_FOR_3D_COORD, x, y, z + 50.f, &high, 0, 0))) { gz = high; break; }   // collision is in: nothing near the point
     }
+    N(N_FREEZE_ENTITY_POSITION, mover, 0);
     N(N_SET_ENTITY_COORDS, mover, x, y, gz + 0.5f, 0, 0, 0, 0);
     N(N_SET_ENTITY_HEADING, mover, heading);
     Wait(300);
+    if (!sky) CamBehind();
     if (!sky) N(N_DO_SCREEN_FADE_IN, 500);
 }
 // GTA Online's points carry the right height (doors under canopies, garages under buildings): only
@@ -1006,6 +1150,7 @@ static void TeleportExact(float x, float y, float z, float heading) {
     N(N_SET_ENTITY_HEADING, mover, heading);
     N(N_FREEZE_ENTITY_POSITION, mover, 0);
     Wait(300);
+    CamBehind();
     N(N_DO_SCREEN_FADE_IN, 500);
 }
 static int LoadInterior(const InteriorDef &d) {
@@ -1311,13 +1456,11 @@ static void StorePersonal(bool keep) {
     N(N_DELETE_VEHICLE, &g_personal);
     g_personal = 0;
 }
+#include "VehBlips.inc"
 static void MakePersonal(int v, int idx) {
     g_personal = v; g_personalIdx = idx;
-    const CatCar *def = FindCar(g_garage[idx].model);
-    int cls = def ? def->cls : -1;
-    int sprite = cls == 15 ? 43 : cls == 16 ? 423 : cls == 14 ? 427 : cls == 8 ? 226 : 225;
     RemoveBlip(g_personalBlip);
-    g_personalBlip = AddBlip(v, sprite, 3, "Personal Vehicle");
+    g_personalBlip = OwnVehBlip(v, nullptr);
 }
 static void RequestVehicle(int idx) {
     StorePersonal(true);
@@ -1336,7 +1479,7 @@ static void RequestVehicle(int idx) {
     else {
         Vec3 fwd = N<Vec3>(N_GET_ENTITY_FORWARD_VECTOR, me);
         Vec3 out{}; float h = heading;
-        if (!island && NB(N<int>(N_GET_CLOSEST_VEHICLE_NODE_WITH_HEADING, mp.x + fwd.x * 25.f, mp.y + fwd.y * 25.f, mp.z, &out, &h, 1, 3.0f, 0.0f))) { pos = out; heading = h; }
+        if (NB(N<int>(N_GET_CLOSEST_VEHICLE_NODE_WITH_HEADING, mp.x + fwd.x * 25.f, mp.y + fwd.y * 25.f, mp.z, &out, &h, 1, 3.0f, 0.0f)) && Dist2(out, mp) < 150.f) { pos = out; heading = h; }
         else pos = V3(mp.x + fwd.x * 6.f, mp.y + fwd.y * 6.f, mp.z + 0.5f);
     }
     int v = SpawnOwned(idx, pos, heading);
@@ -1372,7 +1515,7 @@ static void RefreshPropertyBlips() {
         if (i < 0 || PROPS[i].type == T_KOSATKA) continue;
         if (PROPS[i].ob >= 0 && !buildings.insert(PROPS[i].ob).second && g_spawnProp != o) continue;   // one blip per building
         const TypeInfo &t = TYPES[PROPS[i].type];
-        g_propBlip[i] = CoordBlip(PropExt(i), t.blip, g_spawnProp == o ? 2 : t.colour, PROPS[i].name, true);
+        g_propBlip[i] = CoordBlip(PropExt(i), t.blip, t.colour, PROPS[i].name, true);
     }
 }
 static int SpawnGarage(int pi, int page, bool movePlayer);
@@ -1891,9 +2034,11 @@ static void OnlineBuildingsTick(Vec3 mp, bool onFoot) {
 // the office computer (Internet.inc): sit down at the desk, the SecuroServ desktop opens; closing it stands you up
 static void OpenSecuroServ(int pi);
 static bool SecuroServTick(int pi, const Vec3 &mp, bool onFoot);
+static bool DarnellDeskTick(int pi, const Vec3 &mp, bool onFoot);   // DarnellInc.inc
 static bool DataTerminalTick(int pi, const Vec3 &mp, bool onFoot);
 static void NaptResolveTick(Vec3 mp);
 static void AptActsFrame();
+static bool g_villaBusy();   // sitting, lying, playing... (Activities.inc)
 static bool AptActsTick(Vec3 mp, bool onFoot);
 static bool AptActBusy();   // an apartment activity is under way (AptActs.inc)
 // Where a death in freemode respawns you (GTA Online's spawn location): the property you chose, inside it when it is a
@@ -1960,6 +2105,21 @@ static bool AdoptInsideTick(Vec3 mp, bool onFoot) {
     EnterProperty(found);
     return true;
 }
+// The mansion, like the ones of GTA Online's last update (am_mp_smpl_interior_int): the house and its grounds are areas; on the terrace
+// one is still "in" and holding the key leaves at once; past the edge of the grounds one is out, wherever one jumped from, without a door.
+static int VillaZone(const Vec3 &p) {      // 0 outside, 1 the house, 2 the terrace and the pool
+    float y = p.x - ISLAND_VILLADOOR[0], x = std::fabs(p.y - ISLAND_VILLADOOR[1]), z = p.z - ISLAND_VILLADOOR[2];      // y: from the front door towards the sea
+    if (z < -2.f || z > 14.f) return 0; if (x < 17.6f && y > 0.9f && y < 17.2f) return 1; return x < 25.f && y >= 17.2f && y < 36.5f ? 2 : 0;
+}
+static bool g_garTransit() { return NB(N<int>(N_IS_SCREEN_FADED_OUT)) || NB(N<int>(N_IS_SCREEN_FADING_OUT)); }
+static bool VillaPerimeter(const Vec3 &mp, bool onFoot) {      // true: nothing else to do inside this frame
+    static int held = 0, since = 0; int zone = VillaZone(mp), now = Now(); if (zone) since = now;
+    if (!zone) { if (now - since < 400 || g_garTransit()) return false; Log("mansion: out past the grounds (%.1f %.1f %.1f)", mp.x, mp.y, mp.z); g_inside = -1; return true; }
+    if (zone != 2 || !onFoot || g_menuOpen || g_helpFrame >= N<int>(N_GET_FRAME_COUNT) - 1 || g_villaBusy()) { held = 0; return false; }
+    if (NB(N<int>(N_IS_CONTROL_PRESSED, 0, 51))) { if (!held) held = now; float k = std::min(1.f, (now - held) / 1200.f); Rect(.5f, .93f, .154f, .02f, 0, 0, 0, 180); Rect(.425f + .075f * k, .93f, .15f * k, .012f, 93, 182, 229, 255); if (k >= 1) { held = 0; Log("mansion: quick exit"); ExitProperty(); return true; } } else held = 0;
+    static int help = -99999, from = 0; if (now - help > 60000) { help = now; from = now; } if (now - from < 6000) { Help("Hold ~INPUT_CONTEXT~ to leave the mansion."); g_helpFrame = -9; }
+    return false;
+}
 static unsigned g_propTicks = 0, g_propTickAt = 0;   // PropertiesTick runs and the last one (doorwhy)
 static void PropertiesTick() {
     ++g_propTicks; g_propTickAt = (unsigned)Now();
@@ -1972,6 +2132,7 @@ static void PropertiesTick() {
         const InteriorDef *d = PropInterior(g_inside);
         Vec3 ex = V3(d->x, d->y, d->z);
         if (Dist(mp, ex) > 250.f) { g_inside = -1; return; }   // left by fast travel, death...
+        if (PROPS[g_inside].type == T_VILLA && VillaPerimeter(mp, onFoot)) return;
         Vec3 da; float dh;
         bool onlineDoor = OnlinePoint(g_inside, 1, da, dh);
         // the front door first: an activity spot near it (a sofa, the TV...) used to take its prompt, and E did nothing at
@@ -1988,6 +2149,7 @@ static void PropertiesTick() {
         if (AptActsTick(mp, onFoot)) return;                     // the apartment's activities (AptActs.inc)
         if (onlineDoor) return;   // GTA Online: walk to the front door to leave
         if (!std::strcmp(PROPS[g_inside].interior, "office_mhc") && SecuroServTick(g_inside, mp, onFoot)) return;
+        if (PROPS[g_inside].type == T_GARMENT && DarnellDeskTick(g_inside, mp, onFoot)) return;
         if (PROPS[g_inside].type == T_DATACENTER && DataTerminalTick(g_inside, mp, onFoot)) return;
         float de = Dist(mp, ex);
         if (de < 30.f) Marker(ex, 240, 200, 80);
@@ -1999,6 +2161,7 @@ static void PropertiesTick() {
         }
         return;
     }
+    if (onFoot && MapPack() && VillaZone(mp) == 1 && !g_garTransit()) for (auto &o : g_props) { int i = FindProp(o); if (i >= 0 && PROPS[i].type == T_VILLA) { g_inside = i; Log("mansion: in"); return; } }   // over the terrace, through a window...: at home all the same
     if (AdoptInsideTick(mp, onFoot)) return;
     OnlineBuildingsTick(mp, onFoot);
     for (auto &o : g_props) {
@@ -2222,7 +2385,7 @@ static void EnterGarage(int pi, int veh, int page) {
     const GLayout *L; GInst I; int per = 10, pages = 1; std::string key;
     GarageOf(pi, page, L, I, per, pages, key);
     Notify(std::string("~b~") + PROPS[pi].name + "~s~ garage" + (pages > 1 ? " floor " + std::to_string(page + 1) : "") + ": " + std::to_string(k) +
-           " vehicles. Get in one and drive off (or press E) to leave with it.");
+           " vehicles. Get in one and drive off to leave with it.");
 }
 static void LeaveGarageOnFoot(bool toInterior) {
     int pi = g_garProp;
@@ -2383,7 +2546,7 @@ static void BuyProperty(int i, int price = -1) {   // price: the website's total
 }
 
 // ---------------------------------------------------------------- Missions (jobs, sell missions, heists)
-enum StepType { S_GOTO, S_PICKUP, S_STEAL, S_DELIVER, S_HOLD, S_ESCAPE, S_HACK, S_DRILL, S_PLANT, S_LOOT, S_KILL };
+enum StepType { S_GOTO, S_PICKUP, S_STEAL, S_DELIVER, S_HOLD, S_ESCAPE, S_HACK, S_DRILL, S_PLANT, S_LOOT, S_KILL, S_CUSTOM };
 #include "HeistGames.inc"   // the heists' minigames: the drill, the hack
 static int g_hgTest = 0;     // hgame: 1 drill, 2 hack
 struct Step {
@@ -2406,6 +2569,7 @@ struct Step {
     bool needMissionVehicle = false;
     std::string ally;                          // a ped that follows you and must survive
     std::function<void()> onStart, onDone;
+    std::function<int()> tick;                 // S_CUSTOM: 1 done, -1 failed, 0 going on
 };
 struct Mission {
     std::string name;
@@ -2415,6 +2579,7 @@ struct Mission {
     std::function<void()> onCleanup;   // however it ends (a door opened for it closed again)
     bool keepVehicle = false;
     int coopPay = -1;   // what each co-op member gets when it passes (-1: by its length)
+    bool freemode = false;   // VIP / Club Work (Org.inc): played in the open session, everything else stays on the map
     bool corona = false; int resultCash = 0, resultRp = 0;   // started from a lobby: the results board at the end
     std::function<void()> restart;   // Online's Quick Restart on the failed board: the same job again
 };
@@ -2428,6 +2593,9 @@ static std::vector<int> g_mPeds, g_mCars, g_mObjs, g_mPedBlips, g_mObjBlips;
 static uint32_t g_hostile = 0;
 #include "Coop.inc"
 
+static void OrgWorkStart(const std::string &name);   // Org.inc
+static void OrgWorkEnd(bool passed, const std::string &name, int pay);
+static void OrgWorkText(const Vec3 &p, const std::string &text);
 static void HostileGroup() {
     if (g_hostile) return;
     N<int>(N_ADD_RELATIONSHIP_GROUP, "GORI_HOSTILE", &g_hostile);
@@ -2537,6 +2705,7 @@ static void CleanupMission() {
     if (g_drill.on) DrillEnd();
     HgCamOff();
     if (g_m.onCleanup) g_m.onCleanup();
+    g_mEnds = 0;   // its clock too
     for (auto &e : g_trolleys) DeleteEntity(e.second);
     g_trolleys.clear();
     if (g_alarm) { N(N_STOP_ALL_ALARMS, 1); g_alarm = false; }
@@ -2575,16 +2744,17 @@ static Vec3 ReachableSpot(Vec3 p) {
 static void StartMission(const Mission &m) {
     if (g_mActive) { Notify("~r~Finish or quit your current job first."); return; }
     g_m = m; g_mActive = true; g_mStep = 0; g_stepInit = false; g_mVeh = 0; g_mAlly = 0; g_mKills = 0; g_mTake = 0;
-    JobEnter();
+    if (!m.freemode) JobEnter(); else OrgWorkStart(m.name);
     g_mEnds = m.timeLimitMs ? Now() + m.timeLimitMs : 0;
     Shard("~y~" + m.name, m.steps.empty() ? "" : m.steps[0].text);
     Log("mission start: %s (%d steps)", m.name.c_str(), (int)m.steps.size());
-    CoopOpen(m.name, m.steps.empty() ? Pos(Me()) : m.steps[0].pos, m.coopPay >= 0 ? m.coopPay : 4000 + 3000 * (int)m.steps.size());
+    if (!m.freemode) CoopOpen(m.name, m.steps.empty() ? Pos(Me()) : m.steps[0].pos, m.coopPay >= 0 ? m.coopPay : 4000 + 3000 * (int)m.steps.size());
 }
 static void FailMission(const std::string &why) {
     std::function<void()> cb = g_m.onFail;
     Mission done = g_m;
-    CoopReport(COOP_FAILED, (int)g_mStep, Pos(Me()), why);
+    Log("mission: failed at step %d: %s", (int)g_mStep + 1, why.c_str());
+    if (done.freemode) OrgWorkEnd(false, done.name, 0); else CoopReport(COOP_FAILED, (int)g_mStep, Pos(Me()), why);
     CleanupMission();
     if (done.corona && g_missionEnd) g_missionEnd(false, why, done);
     else { Shard("~r~MISSION FAILED", why); Sound("ScreenFlash", "MissionFailedSounds"); }
@@ -2593,7 +2763,7 @@ static void FailMission(const std::string &why) {
 static void PassMission() {
     std::function<void()> cb = g_m.onSuccess;
     Mission done = g_m;
-    CoopReport(COOP_PASSED, (int)g_mStep, Pos(Me()), "");
+    if (done.freemode) OrgWorkEnd(true, done.name, done.coopPay); else CoopReport(COOP_PASSED, (int)g_mStep, Pos(Me()), "");
     CleanupMission();
     if (!done.corona) Sound("Mission_Pass_Notify", "DLC_HEISTS_GENERAL_FRONTEND_SOUNDS");
     if (cb) cb();
@@ -2672,6 +2842,7 @@ static void InitStep(Step &s) {
     if (s.type == S_PICKUP) { g_mBlip = CoordBlip(s.pos, 1, 5, "Objective", false); N(N_SET_BLIP_ROUTE, g_mBlip, 1); }
 }
 static void RaceBar(int row, const std::string &label, const std::string &value, bool big);
+static void MeterBar(int row, const std::string &label, float frac, int r, int g, int b);
 // the objective like Online's: the game's own subtitle at the bottom, kept up while the step lasts; a vehicle to take is
 // blue (~b~) as in Online, green is for things to pick up; the time limit in Online's timer bar, red in the last minute
 static void DrawObjective(std::string t, bool vehicle = false) {
@@ -2701,6 +2872,7 @@ static void MissionAuto(Step &s) {
     if (g_enemiesUp) lastPeds = alive;
     if (now - t0 > 25000 + s.seconds * 1000) {
         Vec3 p = Pos(me);
+        for (int p : g_mPeds) if (Exists(p) && !Dead(p)) Log("mauto:   ped %d health %d at %.0f m, invincible %d", p, N<int>(N_GET_ENTITY_HEALTH, p), Dist(Pos(p), s.pos), N<int>(N_GET_ENTITY_CAN_BE_DAMAGED, p) ? 0 : 1);
         Log("mauto: STUCK step %d: player %.0f %.0f %.0f, target %.0f %.0f %.0f, enemies %d, veh %d", step + 1, p.x, p.y, p.z, s.pos.x, s.pos.y, s.pos.z, alive, g_mVeh);
         NextStep();
         return;
@@ -2711,7 +2883,7 @@ static void MissionAuto(Step &s) {
     auto killAll = [&] { for (int p : g_mPeds) if (Exists(p) && !Dead(p)) N(N_SET_ENTITY_HEALTH, p, 0, 0, 0); };
     switch (s.type) {
     case S_GOTO: case S_HOLD: if (Dist(Pos(me), s.pos) > 1.f) go(s.pos); break;
-    case S_KILL: if (g_enemiesUp) killAll(); else go(s.pos); break;
+    case S_KILL: if (g_enemiesUp || !s.enemies) killAll(); else go(s.pos); break;
     case S_PICKUP: {
         int o = 0;
         for (int e : g_mObjs) if (e) { o = e; break; }
@@ -2739,12 +2911,15 @@ static void MissionAuto(Step &s) {
         if (s.escapeDist > 0.f) go(Dist2(h, s.pos) > s.escapeDist ? h : V3(-1200.f, -1400.f, 4.5f));
         break;
     }
+    case S_CUSTOM: break;   // its own tick plays it (Org.inc)
     default: Log("mauto:   minigame step skipped"); NextStep(); break;
     }
 }
 static void EliteTick();
 static void EliteDied();
+static bool g_autoGod = false;
 static void MissionTick() {
+    if (g_autoGod && (!g_mActive || !g_mAuto)) { g_autoGod = false; N(N_SET_ENTITY_INVINCIBLE, Me(), 0); }
     if (!g_mActive || g_mStep >= g_m.steps.size()) return;
     int me = Me(); Vec3 mp = Pos(me);
     if (Dead(me)) { EliteDied(); FailMission("You died."); return; }
@@ -2753,7 +2928,7 @@ static void MissionTick() {
     Step &s = g_m.steps[g_mStep];
     if (!g_stepInit) InitStep(s);
     if (!g_mActive) return;
-    if (g_mAuto) { MissionAuto(s); if (!g_mActive || g_mStep >= g_m.steps.size()) return; }
+    if (g_mAuto) { N(N_SET_ENTITY_INVINCIBLE, me, 1); g_autoGod = true; MissionAuto(s); if (!g_mActive || g_mStep >= g_m.steps.size()) return; }
     Step &cur = g_m.steps[g_mStep];
     if (&cur != &s) return;
     if (g_mAlly && (!Exists(g_mAlly) || Dead(g_mAlly))) { g_mAlly = 0; FailMission("Your crew member died."); return; }
@@ -2793,17 +2968,23 @@ static void MissionTick() {
         return;
     }
     DrawObjective(s.text, s.type == S_STEAL || s.type == S_DELIVER);
-    CoopTrack((int)g_mStep, s.type == S_STEAL && g_mVeh && Exists(g_mVeh) ? Pos(g_mVeh) : s.pos, s.text);
+    if (g_m.freemode) { if (s.type != S_CUSTOM) OrgWorkText(s.type == S_STEAL && g_mVeh && Exists(g_mVeh) ? Pos(g_mVeh) : s.pos, s.text); }
+    else CoopTrack((int)g_mStep, s.type == S_STEAL && g_mVeh && Exists(g_mVeh) ? Pos(g_mVeh) : s.pos, s.text);
     bool inMissionVeh = g_mVeh && MyVehicle() == g_mVeh;
     switch (s.type) {
     case S_GOTO:
         if (d < 60.f) Marker(s.pos, 240, 200, 80);
         if (d < s.radius) NextStep();
         break;
+    case S_CUSTOM: {
+        int r = s.tick ? s.tick() : 1;
+        if (r > 0) NextStep(); else if (r < 0) FailMission("You failed the work.");
+        break;
+    }
     case S_KILL: {   // all of them down, those left alive far behind on earlier steps aside
         bool any = false;
         for (int p : g_mPeds) if (Exists(p) && !Dead(p) && Dist(Pos(p), s.pos) < 150.f) any = true;
-        if (g_enemiesUp && !any) NextStep();
+        if ((g_enemiesUp || !s.enemies) && !any) NextStep();   // no enemies of its own: the ones an earlier step brought
         break;
     }
     case S_STEAL:
@@ -2828,7 +3009,10 @@ static void MissionTick() {
     case S_PICKUP:
         if (g_mObjs.empty() && g_collected == 0 && d < 120.f) {
             uint32_t om = Joaat(s.pickupModel);
-            if (LoadModel(om)) {
+            bool there = LoadModel(om);
+            if (!there) { Log("mission: no model %s, a box instead", s.pickupModel); om = Joaat("prop_box_wood02a"); there = LoadModel(om); }
+            if (!there) g_collected = s.pickups;   // don't block the job
+            if (there) {
                 for (int i = 0; i < s.pickups; ++i) {
                     float a = 6.283f * i / std::max(1, s.pickups), r = s.pickups > 1 ? 2.5f : 0.f;
                     float x = s.pos.x + std::cos(a) * r, y = s.pos.y + std::sin(a) * r;
@@ -2868,8 +3052,7 @@ static void MissionTick() {
         } else if (g_holding) { N(N_CLEAR_PED_TASKS, me); g_holding = 0; }
         g_holdLast = now;
         float frac = std::min(1.f, g_holdMs / (s.seconds * 1000.f));
-        Rect(0.5f, 0.87f, 0.2f, 0.016f, 0, 0, 0, 170);
-        Rect(0.4f + 0.1f * frac, 0.87f, 0.2f * frac, 0.016f, 240, 200, 80, 230);
+        MeterBar(1, "PROGRESS", frac, 240, 200, 80);
         if (frac >= 1.f) NextStep();
         break;
     }
@@ -3288,7 +3471,7 @@ static const HeistDef HEISTS[NHEISTS] = {
     {"Series A Funding", "Fund Trevor's business with the product of four crews.", -2, 50000, 800000, 6000, 6, {"Coke", "Trash Truck", "Bikers", "Weed", "Steal Meth", "Finale"}},
     {"The Pacific Standard Job", "Rob the vault of the Pacific Standard bank.", -2, 75000, 1250000, 8000, 6, {"Vans", "Signal", "Hack", "Convoy", "Bikes", "Finale"}},
     {"The Diamond Casino Heist", "Hit the cashier cage of the Diamond Casino.", T_ARCADE, 100000, 2100000, 9000, 3, {"Keycards", "Getaway", "Finale"}},
-    {"The Cayo Perico Heist", "Infiltrate El Rubio's compound from the Kosatka.", T_KOSATKA, 25000, 1900000, 9000, 3, {"Gather Intel", "Plasma Cutter", "Finale"}},
+    {"The Cayo Perico Heist", "Infiltrate El Rubio's compound from the Kosatka.", T_KOSATKA, 25000, 1900000, 9000, 6, {"Gather Intel", "Longfin", "Fingerprint Cloner", "Plasma Cutter", "Weapon Loadout", "Finale"}},
     {"The Kortz Center Heist", "Steal the masterpiece from the Kortz Center exhibition.", -1, 100000, 1600000, 8000, 3, {"Blueprints", "Cutting Tools", "Finale"}},
 };
 static bool g_heistTest = false;   // heiststart: no property needed
@@ -3527,6 +3710,93 @@ static void FleecaFinale(Mission &m) {
 }
 static Step Land(const std::string &t, Vec3 p, float r = 30.f) { Step d = Deliver(t, p); d.radius = r; d.snapRoad = false; return d; }
 static Step Air(Step s) { s.indoors = true; return s; }   // stolen where it stands
+// The Cayo Perico Heist's finale, in Online's own places: through the main gate, up to El Rubio's office, down his lift to
+// the vault in the basement, the target out of its glass case, what's in the stores, and off the island by boat
+
+static const Vec3 CAYO_DOCK = V3(4940.f, -5180.f, 2.6f), CAYO_BOAT = V3(4931.f, -5171.f, 0.6f);   // the main dock
+static int g_cayoTarget = 0;
+static void CayoGates(bool open) {   // the gatehouse: both pairs swing inwards
+    HgDoorTurn("h4_prop_h4_gate_l_03a", 4984.134f, -5709.249f, 20.781f, open ? 318.2f : 228.2f);
+    HgDoorTurn("h4_prop_h4_gate_r_03a", 4981.012f, -5712.747f, 20.781f, open ? 138.2f : 228.2f);
+    HgDoorTurn("h4_prop_h4_gate_l_03a", 4987.587f, -5718.635f, 20.781f, open ? 318.2f : 48.2f);
+    HgDoorTurn("h4_prop_h4_gate_r_03a", 4990.681f, -5715.106f, 20.781f, open ? 139.3f : 49.3f);
+}
+static void CayoGuards(const float (*at)[3], int n) {
+    HostileGroup();
+    uint32_t pm = Joaat("g_m_m_cartelguards_01"), wm = Joaat("weapon_assaultrifle");
+    if (!LoadModel(pm)) return;
+    if (g_heistDiff != 1) n = std::max(1, n * (g_heistDiff == 2 ? 4 : 2) / 3);
+    for (int i = 0; i < n; ++i) { const float *p = at[i]; if (!p[0]) break; SpawnEnemy(pm, wm, p[0], p[1], p[2]); }
+    N(N_SET_MODEL_AS_NO_LONGER_NEEDED, pm);
+}
+static void CayoFade(float x, float y, float z, float h) {   // the lift
+    N(N_DO_SCREEN_FADE_OUT, 400); Wait(500);
+    Sound("CLOSING", "MP_PROPERTIES_ELEVATOR_DOORS");
+    N(N_SET_ENTITY_COORDS_NO_OFFSET, Me(), x, y, z, 0, 0, 0); N(N_SET_ENTITY_HEADING, Me(), h);
+    N(N_SET_GAMEPLAY_CAM_RELATIVE_HEADING, 0.f);
+    Wait(1200);
+    Sound("OPENING", "MP_PROPERTIES_ELEVATOR_DOORS");
+    N(N_DO_SCREEN_FADE_IN, 500);
+}
+static void CayoFinale(Mission &m, int payout) {
+    static const float YARD[][3] = {{4996.f, -5726.f, 20.9f}, {5000.f, -5736.f, 20.9f}, {5004.f, -5742.f, 20.9f}, {4998.f, -5745.f, 20.9f}, {5003.f, -5753.f, 20.9f}, {5014.f, -5753.f, 25.3f}, {5009.f, -5757.f, 29.8f}, {4990.f, -5735.f, 20.9f}, {}, {}, {}};
+    static const float CELLAR[][3] = {{5004.f, -5749.f, 15.5f}, {5000.5f, -5745.f, 15.5f}, {5005.5f, -5743.5f, 15.5f}, {}, {}};
+    static const Vec3 VGATE = V3(5007.620f, -5753.608f, 15.573f);
+    Step go = Goto("Go ashore and get to ~y~El Rubio's compound~s~.", V3(4972.f, -5703.f, 19.9f), 9.f);
+    go.indoors = true;
+    go.onStart = [] { TravelCayo(4300.f, -5900.f, 0.5f, 40.f, "longfin"); };
+    go.enemies = 5; go.enemyModel = "g_m_m_cartelguards_01"; go.enemyWeapon = "weapon_assaultrifle";
+    go.onDone = [] { Notify("Pavel: \"That is the main gate, kapitan. A charge will open it.\""); };
+    m.steps.push_back(go);
+    Step gate = PlantAt("Plant a ~y~charge~s~ on the main gate.", V3(4981.95f, -5710.45f, 19.9f), 228.f, "h4_prop_h4_gate_l_03a", V3(4984.134f, -5709.249f, 20.781f), 318.2f);
+    gate.onDone = [] { CayoGates(true); CayoGuards(YARD, 8); };
+    m.steps.push_back(gate);
+    Step office = Goto("Fight your way up to ~y~El Rubio's office~s~, on the top floor.", V3(5008.6f, -5752.0f, 28.84f), 3.f);
+    office.indoors = true;
+    office.onDone = [] { Notify("Pavel: \"His private lift goes to the vault. The cloner will do the fingerprints.\""); };
+    m.steps.push_back(office);
+    Step lift = HackAt("~y~Hack~s~ the fingerprint lock of the lift.", V3(5011.0f, -5750.5f, 28.84f), 328.f);
+    lift.onDone = [] { CayoFade(5011.5f, -5747.3f, 15.48f, 150.f); CayoGuards(CELLAR, 3); };
+    m.steps.push_back(lift);
+    Step vault = PlantAt("Cut through the ~y~vault's gate~s~.", V3(5008.86f, -5753.33f, 15.48f), 148.f, "h4_prop_h4_gate_05a", VGATE, 238.2f);
+    vault.onStart = [] {
+        uint32_t tm = Joaat("h4_prop_h4_art_pant_01a");
+        if (!g_cayoTarget && LoadModel(tm)) {
+            g_cayoTarget = N<int>(N_CREATE_OBJECT_NO_OFFSET, tm, 5006.323f, -5756.833f, 15.52f, 0, 0, 0);
+            if (g_cayoTarget) { N(N_SET_ENTITY_HEADING, g_cayoTarget, 148.2f); N(N_FREEZE_ENTITY_POSITION, g_cayoTarget, 1); }
+            N(N_SET_MODEL_AS_NO_LONGER_NEEDED, tm);
+        }
+    };
+    m.steps.push_back(vault);
+    Step cut = DrillAt("Cut the ~y~Panther Statue~s~ out of its glass case.", V3(5006.85f, -5755.95f, 15.48f), 148.f);
+    cut.onDone = [payout] {
+        if (g_cayoTarget) DeleteEntity(g_cayoTarget);
+        Sound("PICK_UP", "HUD_FRONTEND_DEFAULT_SOUNDSET");
+        g_mTake = payout * 7 / 10;
+        Notify("Pavel: \"The panther! Now fill the bags, there is cash in the vault too.\"");
+    };
+    m.steps.push_back(cut);
+    m.steps.push_back(LootAt("Grab the ~g~cash~s~ on the trolley.", V3(5004.2f, -5754.3f, 15.48f), 58.f, payout * 3 / 20, 10));
+    m.steps.push_back(LootAt("Grab the ~g~cash~s~ on the last trolley.", V3(5009.8f, -5757.0f, 15.48f), 238.f, payout - payout * 7 / 10 - payout * 3 / 20, 10));
+    Step up = Goto("Go back to the ~y~lift~s~.", V3(5011.5f, -5747.3f, 15.48f), 1.3f);
+    up.indoors = true;
+    up.onDone = [] { CayoFade(5010.6f, -5751.2f, 28.84f, 150.f); AlarmStart("BIG_SCORE_HEIST_VAULT_ALARMS"); CayoGuards(YARD, 7); Notify("Pavel: \"They know! Out through the main gate, kapitan.\""); };
+    m.steps.push_back(up);
+    Step out = Goto("Get out through the ~y~main gate~s~.", V3(4972.f, -5703.f, 19.9f), 7.f);
+    out.indoors = true;
+    out.onStart = [] { GetawayCar("winky", 4968.f, -5698.f, 20.f, 45.f); };
+    m.steps.push_back(out);
+    Step boat = Goto("Get to the ~y~boat~s~ at the main dock.", CAYO_DOCK, 9.f);
+    boat.indoors = true; boat.enemies = 5; boat.enemyModel = "g_m_m_cartelguards_01"; boat.enemyWeapon = "weapon_assaultrifle";
+    boat.onStart = [] { GetawayCar("longfin", CAYO_BOAT.x, CAYO_BOAT.y, CAYO_BOAT.z, 45.f); };
+    m.steps.push_back(boat);
+    m.steps.push_back(Escape("Escape the island: get out to ~b~open sea~s~.", V3(4840.f, -5170.f, 0.f), 1800.f));
+    m.onCleanup = [] {
+        CayoGates(false);
+        HgDoorTurn("h4_prop_h4_gate_05a", VGATE.x, VGATE.y, VGATE.z, 328.2f);
+        if (g_cayoTarget) DeleteEntity(g_cayoTarget);
+    };
+}
 static void HeistYacht(bool on) {
     for (const char *ipl : {"hei_yacht_heist", "hei_yacht_heist_Bar", "hei_yacht_heist_Bedrm", "hei_yacht_heist_Bridge", "hei_yacht_heist_enginrm", "hei_yacht_heist_Lounge", "hei_yacht_heist_LODLights", "hei_yacht_heist_DistantLights"})
         N(on ? N_REQUEST_IPL : N_REMOVE_IPL, ipl);
@@ -3757,22 +4027,21 @@ static void StartHeist(int h) {
         break;
     case 6:   // Cayo Perico
         if (st == 0) {
-            Step go = Goto("Scout ~y~El Rubio's compound~s~ on Cayo Perico.", V3(4975.f, -5690.f, 20.f), 30.f);
+            Step go = Goto("Scout ~y~El Rubio's compound~s~ on Cayo Perico.", V3(4966.f, -5698.f, 20.f), 14.f);
             go.onStart = [] { TravelCayo(4300.f, -5300.f, 0.5f, 60.f, "longfin"); };
             m.steps.push_back(go);
+            m.steps.push_back(Goto("Find a way out: scout the ~y~main dock~s~.", CAYO_DOCK, 10.f));
             m.steps.push_back(Escape("Get back to sea without being seen.", V3(4975.f, -5690.f, 0.f), 1200.f));
-        } else if (st == 1) { m.steps.push_back(prep(Pickup("Steal the ~g~plasma cutter~s~.", PickSpot(HOSTILE_SPOTS), 1, "prop_tool_box_04"), 5, 5));
-                              m.steps.push_back(Goto("Bring it to the ~y~Del Perro pier~s~ (Kosatka pickup).", V3(-1600.f, -1050.f, 13.f), 6.f)); }
-        else {
-            Step go = Goto("Infiltrate ~y~El Rubio's compound~s~.", V3(4990.f, -5717.f, 19.9f), 10.f);
-            go.onStart = [] { TravelCayo(4300.f, -5900.f, 0.5f, 40.f, "longfin"); };
-            go.enemies = 10; go.enemyModel = "g_m_m_cartelguards_01"; go.enemyWeapon = "weapon_assaultrifle";
-            m.steps.push_back(go);
-            m.steps.push_back(DrillAt("~y~Drill~s~ through the office wall to the safe.", V3(5005.3f, -5753.f, 28.84f), 90.f));
-            Step p = Pickup("Take the ~g~loot~s~.", V3(5010.f, -5752.f, 28.8f), 3, "prop_gold_bar"); p.snapFoot = true;
-            m.steps.push_back(p);
-            m.steps.push_back(Escape("Escape the island: get out to ~b~open sea~s~.", V3(4840.f, -5170.f, 0.f), 1800.f));
-        }
+        } else if (st == 1) {
+            m.steps.push_back(Air(Enemies(Steal("Steal the ~g~Longfin~s~ at the marina.", V3(-853.f, -1337.f, 0.6f), 110.f, "longfin"), 6, "g_m_m_armgoon_01", "weapon_microsmg")));
+            m.steps.push_back(Land("Take it out to the ~y~Kosatka~s~.", V3(-2250.f, -1650.f, 0.f), 40.f));
+        } else if (st == 2) { m.steps.push_back(prep(Pickup("Steal the ~g~fingerprint cloner~s~.", PickSpot(HOSTILE_SPOTS), 1, "prop_cs_hand_radio"), 5, 3));
+                              m.steps.push_back(Goto("Bring it to the ~y~Del Perro pier~s~ (Kosatka pickup).", V3(-1600.f, -1050.f, 13.f), 6.f));
+        } else if (st == 3) { m.steps.push_back(prep(Pickup("Steal the ~g~plasma cutter~s~.", PickSpot(HOSTILE_SPOTS), 1, "prop_tool_box_04"), 5, 5));
+                              m.steps.push_back(Goto("Bring it to the ~y~Del Perro pier~s~ (Kosatka pickup).", V3(-1600.f, -1050.f, 13.f), 6.f));
+        } else if (st == 4) { m.steps.push_back(prep(Pickup("Take the ~g~weapon crates~s~ from Merryweather.", PickSpot(HOSTILE_SPOTS), 2, "prop_box_guncase_02a"), 7, 4));
+                              m.steps.push_back(Goto("Bring them to the ~y~Del Perro pier~s~ (Kosatka pickup).", V3(-1600.f, -1050.f, 13.f), 6.f));
+        } else CayoFinale(m, HeistTake(h));
         break;
     case 7:   // Kortz Center
         if (st == 0) { m.steps.push_back(prep(Pickup("Steal the ~g~museum blueprints~s~.", PickSpot(HOSTILE_SPOTS), 1, "prop_cs_documents_01"), 5, 4));
@@ -3803,168 +4072,9 @@ static void StartHeist(int h) {
     StartMission(m);
 }
 
-// ---------------------------------------------------------------- Isla Neón life: traffic, people, parked vehicles, activities
-static const int NIROADS = (int)(sizeof ISLAND_ROADS / sizeof *ISLAND_ROADS);
-static const int NPEDSPOTS = (int)(sizeof ISLAND_PEDSPOTS / sizeof *ISLAND_PEDSPOTS);
+// ---------------------------------------------------------------- Isla Neón life: traffic, people, flights, activities
 static const int NRING = (int)(sizeof ISLAND_RING / sizeof *ISLAND_RING);
-struct IslCar { int veh = 0, ped = 0, road = 0, k = 0, dir = 1, lastMove = 0, lastTask = 0; Vec3 lastPos{}; };
-struct IslPed { int ped = 0, target = -1; bool walker = false; };
-static std::vector<IslCar> g_islCars;
-static std::vector<IslPed> g_islPeds;
-static std::vector<int> g_partyPeds;
-static int g_islParked[3] = {0, 0, 0}, g_islLast = 0, g_partyEnds = 0;
-static const char *ISL_CARS[] = {"bifta", "kalahari", "manana", "peyote", "tornado", "rebel", "dloader", "winky", "verus", "seminole", "issi2", "panto", "blista", "faggio", "surfer", "squaddie"};
-static const char *ISL_PEDS[] = {"a_f_y_beach_01", "a_m_y_beach_01", "a_m_y_beach_02", "a_m_y_beach_03", "a_f_m_beach_01", "a_m_m_beach_01", "a_m_y_hipster_01",
-                                 "a_f_y_hipster_02", "a_m_y_surfer_01", "a_f_y_tourist_01", "a_m_m_tourist_01", "a_f_y_bevhills_01"};
-static const char *ISL_SCENARIOS[] = {"WORLD_HUMAN_STAND_MOBILE", "WORLD_HUMAN_SMOKING", "WORLD_HUMAN_DRINKING", "WORLD_HUMAN_HANG_OUT_STREET", "WORLD_HUMAN_TOURIST_MAP",
-                                      "WORLD_HUMAN_MUSICIAN", "WORLD_HUMAN_STAND_IMPATIENT", "WORLD_HUMAN_TOURIST_MOBILE", "WORLD_HUMAN_PARTYING", "WORLD_HUMAN_CHEERING"};
-static Vec3 RoadPt(int r, int k) { const float *p = ISLAND_ROADPTS[ISLAND_ROADS[r].first + k]; return V3(p[0], p[1], p[2]); }
-static void IslandLifeClear() {
-    for (auto &c : g_islCars) { DeleteEntity(c.ped); DeleteEntity(c.veh); }
-    for (auto &p : g_islPeds) DeleteEntity(p.ped);
-    for (int &v : g_islParked) if (v && v != g_personal && MyVehicle() != v) ForgetEntity(v); else v = 0;
-    g_islCars.clear(); g_islPeds.clear();
-}
-// Next waypoint, 2.8 m to the right of the centre line (cars keep their lane)
-static Vec3 LaneTarget(const IslCar &c) {
-    int n = ISLAND_ROADS[c.road].count;
-    int k2 = std::clamp(c.k + c.dir, 0, n - 1);
-    Vec3 a = RoadPt(c.road, c.k), b = RoadPt(c.road, k2);
-    float dx = b.x - a.x, dy = b.y - a.y, l = std::sqrt(dx * dx + dy * dy) + 1e-3f;
-    return V3(b.x + dy / l * 2.8f, b.y - dx / l * 2.8f, b.z);
-}
-static void DriveOn(IslCar &c) {
-    Vec3 t = LaneTarget(c);
-    N(N_TASK_VEHICLE_DRIVE_TO_COORD, c.ped, c.veh, t.x, t.y, t.z, ISLAND_ROADS[c.road].city ? 10.f : 15.f, 0, (uint32_t)N<int>(N_GET_ENTITY_MODEL, c.veh), 16777279, 4.0f, -1.0f);
-    c.lastTask = Now();
-}
-static void NextRoad(IslCar &c) {     // at the end of a road: continue on a road that starts or ends here
-    Vec3 end = RoadPt(c.road, c.k);
-    std::vector<std::pair<int, int>> options;
-    for (int r = 0; r < NIROADS; ++r) {
-        int n = ISLAND_ROADS[r].count;
-        if (r != c.road && Dist2(RoadPt(r, 0), end) < 8.f) options.push_back({r, 1});
-        if (r != c.road && Dist2(RoadPt(r, n - 1), end) < 8.f) options.push_back({r, -1});
-    }
-    if (options.empty()) { c.dir = -c.dir; return; }
-    auto o = options[Rand((int)options.size())];
-    c.road = o.first; c.dir = o.second; c.k = o.second == 1 ? 0 : ISLAND_ROADS[o.first].count - 1;
-}
-static void SpawnIslandCar(const Vec3 &mp) {
-    int r = Rand(NIROADS), n = ISLAND_ROADS[r].count;
-    if (n < 3) return;
-    int k = 1 + Rand(n - 2);
-    Vec3 p = RoadPt(r, k);
-    float d = Dist2(p, mp);
-    if (d < 70.f || d > 380.f) return;
-    uint32_t vm = Joaat(ISL_CARS[Rand((int)(sizeof ISL_CARS / sizeof *ISL_CARS))]), pm = Joaat(ISL_PEDS[Rand((int)(sizeof ISL_PEDS / sizeof *ISL_PEDS))]);
-    if (!LoadModel(vm) || !LoadModel(pm)) return;
-    IslCar c; c.road = r; c.k = k; c.dir = Rand(2) ? 1 : -1;
-    Vec3 t = LaneTarget(c), a = RoadPt(r, k);
-    float heading = std::atan2(-(t.x - a.x), t.y - a.y) * 57.2958f;
-    c.veh = N<int>(N_CREATE_VEHICLE, vm, a.x + (t.x - p.x) * 0.0f, a.y, a.z + 0.3f, heading, 0, 0, 0);
-    if (!c.veh) return;
-    N(N_SET_ENTITY_AS_MISSION_ENTITY, c.veh, 1, 1);
-    c.ped = N<int>(N_CREATE_PED_INSIDE_VEHICLE, c.veh, 4, pm, -1, 0, 0);
-    N(N_SET_MODEL_AS_NO_LONGER_NEEDED, vm); N(N_SET_MODEL_AS_NO_LONGER_NEEDED, pm);
-    if (!c.ped) { DeleteEntity(c.veh); return; }
-    N(N_SET_ENTITY_AS_MISSION_ENTITY, c.ped, 1, 1);
-    N(N_SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, c.ped, 1);
-    N(N_SET_PED_KEEP_TASK, c.ped, 1);
-    N<int>(N_SET_VEHICLE_ON_GROUND_PROPERLY, c.veh, 5.0f);
-    c.lastPos = a; c.lastMove = Now();
-    DriveOn(c);
-    g_islCars.push_back(c);
-}
-static void SpawnIslandPed(const Vec3 &mp, bool forceScenario, const char *scenario, Vec3 at) {
-    Vec3 p = at;
-    if (!forceScenario) {
-        const float *s = ISLAND_PEDSPOTS[Rand(NPEDSPOTS)];
-        p = V3(s[0] + (Rand(100) - 50) * 0.03f, s[1] + (Rand(100) - 50) * 0.03f, s[2]);
-        float d = Dist2(p, mp);
-        if (d < 35.f || d > 260.f) return;
-    }
-    uint32_t pm = Joaat(ISL_PEDS[Rand((int)(sizeof ISL_PEDS / sizeof *ISL_PEDS))]);
-    if (!LoadModel(pm)) return;
-    int ped = N<int>(N_CREATE_PED, 4, pm, p.x, p.y, p.z, (float)Rand(360), 0, 0);
-    N(N_SET_MODEL_AS_NO_LONGER_NEEDED, pm);
-    if (!ped) return;
-    N(N_SET_ENTITY_AS_MISSION_ENTITY, ped, 1, 1);
-    IslPed ip; ip.ped = ped;
-    if (forceScenario) { N(N_TASK_START_SCENARIO_IN_PLACE, ped, scenario, 0, 1); g_partyPeds.push_back(ped); return; }
-    ip.walker = Rand(2) == 0;
-    if (!ip.walker) N(N_TASK_START_SCENARIO_IN_PLACE, ped, ISL_SCENARIOS[Rand(8)], 0, 1);
-    g_islPeds.push_back(ip);
-}
-static void WalkOn(IslPed &p) {
-    Vec3 pp = Pos(p.ped);
-    for (int tries = 0; tries < 12; ++tries) {
-        int t = Rand(NPEDSPOTS);
-        Vec3 s = V3(ISLAND_PEDSPOTS[t][0], ISLAND_PEDSPOTS[t][1], ISLAND_PEDSPOTS[t][2]);
-        float d = Dist2(s, pp);
-        if (d > 15.f && d < 90.f) { p.target = t; N(N_TASK_GO_STRAIGHT_TO_COORD, p.ped, s.x, s.y, s.z, 1.0f, -1, 0.f, 0.f); return; }
-    }
-}
-static void IslandParked(const Vec3 &mp) {
-    struct Spot { const float *p; const char *model; int colour; };
-    static const Spot spots[3] = {{ISLAND_VILLACAR, "comet2", 55}, {ISLAND_PIEREND, "speeder", 111}, {ISLAND_RUNWAYA, "luxor", 111}};
-    for (int i = 0; i < 3; ++i) {
-        Vec3 p = V3(spots[i].p[0], spots[i].p[1], spots[i].p[2]);
-        float d = Dist2(mp, p);
-        if (!g_islParked[i] && d < 250.f) {
-            uint32_t m = Joaat(spots[i].model);
-            if (!LoadModel(m)) continue;
-            g_islParked[i] = N<int>(N_CREATE_VEHICLE, m, p.x, p.y, p.z, spots[i].p[3], 0, 0, 0);
-            N(N_SET_MODEL_AS_NO_LONGER_NEEDED, m);
-            if (!g_islParked[i]) continue;
-            N(N_SET_ENTITY_AS_MISSION_ENTITY, g_islParked[i], 1, 1);
-            N(N_SET_VEHICLE_COLOURS, g_islParked[i], spots[i].colour, spots[i].colour);
-            N(N_SET_VEHICLE_NUMBER_PLATE_TEXT, g_islParked[i], "GORI");
-            if (i != 1) N<int>(N_SET_VEHICLE_ON_GROUND_PROPERLY, g_islParked[i], 5.0f);
-        } else if (g_islParked[i] && d > 700.f && MyVehicle() != g_islParked[i]) ForgetEntity(g_islParked[i]);
-    }
-}
-static void IslandLifeTick() {
-    if (!MapPack()) return;
-    if (!g_islBlip) g_islBlip = CoordBlip(V3(ISLAND_CX, ISLAND_CY, 5.f), 307, 27, "Isla Neon", false);
-    int now = Now();
-    if (now - g_islLast < 400) return;
-    g_islLast = now;
-    Vec3 mp = Pos(Me());
-    if (g_partyEnds && now > g_partyEnds) { for (int &p : g_partyPeds) DeleteEntity(p); g_partyPeds.clear(); g_partyEnds = 0; }
-    if (!g_optIsland || !IslandNear(mp, 500.f)) { if (!g_islCars.empty() || !g_islPeds.empty()) IslandLifeClear(); return; }
-    IslandParked(mp);
-    // traffic
-    for (size_t i = 0; i < g_islCars.size();) {
-        IslCar &c = g_islCars[i];
-        bool gone = !Exists(c.veh) || !Exists(c.ped) || Dead(c.veh) || Dead(c.ped);
-        Vec3 vp = gone ? mp : Pos(c.veh);
-        if (!gone && Dist(vp, c.lastPos) > 1.5f) { c.lastPos = vp; c.lastMove = now; }
-        bool stuck = now - c.lastMove > 20000;
-        if (gone || Dist2(vp, mp) > 450.f || stuck || N<int>(N_GET_VEHICLE_PED_IS_IN, Me(), 0) == c.veh) {
-            if (MyVehicle() == c.veh) { ForgetEntity(c.ped); ForgetEntity(c.veh); }   // you took it: it's yours now
-            else { DeleteEntity(c.ped); DeleteEntity(c.veh); }
-            g_islCars.erase(g_islCars.begin() + i);
-            continue;
-        }
-        if (Dist2(vp, LaneTarget(c)) < 9.f) {
-            int n = ISLAND_ROADS[c.road].count;
-            c.k += c.dir;
-            if (c.k <= 0 || c.k >= n - 1) { c.k = std::clamp(c.k, 0, n - 1); NextRoad(c); }
-            DriveOn(c);
-        } else if (now - c.lastTask > 6000) DriveOn(c);
-        ++i;
-    }
-    if (g_islCars.size() < 9) SpawnIslandCar(mp);
-    // people
-    for (size_t i = 0; i < g_islPeds.size();) {
-        IslPed &p = g_islPeds[i];
-        if (!Exists(p.ped) || Dead(p.ped) || Dist2(Pos(p.ped), mp) > 320.f) { DeleteEntity(p.ped); g_islPeds.erase(g_islPeds.begin() + i); continue; }
-        if (p.walker && (p.target < 0 || Dist2(Pos(p.ped), V3(ISLAND_PEDSPOTS[p.target][0], ISLAND_PEDSPOTS[p.target][1], 0.f)) < 2.5f)) WalkOn(p);
-        ++i;
-    }
-    if (g_islPeds.size() < 22) SpawnIslandPed(mp, false, nullptr, mp);
-}
+#include "IslandLife.inc"
 
 static std::string FormatTime(int ms) { char b[32]; std::snprintf(b, sizeof b, "%d:%02d.%02d", ms / 60000, ms / 1000 % 60, ms / 10 % 100); return b; }
 static int g_trialStart = 0;
@@ -4027,10 +4137,10 @@ static void StartParty() {
     for (int &p : g_partyPeds) DeleteEntity(p);
     g_partyPeds.clear();
     Vec3 c = V3(ISLAND_PLAZA[0], ISLAND_PLAZA[1], ISLAND_PLAZA[2]);
-    SpawnIslandPed(c, true, "WORLD_HUMAN_MUSICIAN", c);
+    SpawnPartyPed("WORLD_HUMAN_MUSICIAN", c);
     for (int i = 0; i < 14; ++i) {
         float a = i * 0.45f, r = 4.f + (i % 3) * 2.f;
-        SpawnIslandPed(c, true, i % 4 == 0 ? "WORLD_HUMAN_DRINKING" : i % 4 == 1 ? "WORLD_HUMAN_CHEERING" : "WORLD_HUMAN_PARTYING", V3(c.x + std::cos(a) * r, c.y + std::sin(a) * r, c.z));
+        SpawnPartyPed(i % 4 == 0 ? "WORLD_HUMAN_DRINKING" : i % 4 == 1 ? "WORLD_HUMAN_CHEERING" : "WORLD_HUMAN_PARTYING", V3(c.x + std::cos(a) * r, c.y + std::sin(a) * r, c.z));
     }
     g_partyEnds = Now() + 10 * 60000;
     N(N_SET_NEW_WAYPOINT, c.x, c.y);
@@ -4044,10 +4154,12 @@ enum MenuId { M_MAIN, M_INV, M_VEH, M_SELL, M_SITES, M_SITE, M_SITECLASS, M_REAL
               M_HEISTS, M_ISLAND, M_SERVICES, M_OPTIONS, M_JOBS, M_QUICK, M_BLIPS, M_HIDEJOBS, M_STYLE, M_ACTIVITIES, M_PROPHUB };
 struct Frame { MenuId id; int param; int sel; };
 static std::vector<Frame> g_stack;
-static volatile bool g_wantMenu = false, g_wantSell = false;
+static volatile bool g_wantMenu = false;
 
 static long long g_hoverKey = -1;                              // which row's hover ran last
 static std::function<bool(const Frame &)> g_menuBackHook;      // true: the back press was handled (shops revert previews, leave)
+static bool g_menuTurn = false;                                 // the character on show can be turned around (Boutiques.inc)
+static void BoutiquePalette(float left, float y, float w);
 static const char *g_menuBanner = nullptr;                     // a ShopUI_Title_* texture dictionary drawn as the header
 static void Open(MenuId id, int param = 0) { g_stack.push_back({id, param, 0}); g_hoverKey = -1; Sound("SELECT", "HUD_FRONTEND_DEFAULT_SOUNDSET"); }
 static void CloseMenu() { g_menuOpen = false; g_stack.clear(); g_hoverKey = -1; }
@@ -4198,6 +4310,7 @@ static void NaptFeedDynasty8(std::vector<int> &slots);
 #include "NewApartmentsRt.inc"   // the new apartments' doors and Dynasty 8 rows
 #include "BizApps.inc"
 #include "BizAppsUI.inc"
+#include "DarnellInc.inc"
 #include "Phone.inc"
 static int g_ibtn = 0;
 static void TextLong(const std::string &t, float x, float y, float scale, int r, int g, int b, float wrapL, float wrapR) {   // over 99 characters: several components
@@ -4212,25 +4325,29 @@ static int TextLines(const std::string &t, float x, float y, float scale, float 
     for (size_t i = 0; i < t.size(); i += 90) N(N_ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME, t.substr(i, 90).c_str());
     return std::max(1, N<int>(N_END_TEXT_COMMAND_GET_NUMBER_OF_LINES_FOR_STRING, x, y));
 }
-static void MenuButtons() {   // Select / Back, bottom right
+// the game's instructional buttons, bottom right: control and what it does, the first one the rightmost
+static void Buttons(const std::vector<std::pair<int, std::string>> &btns) {
     if (!g_ibtn) g_ibtn = N<int>(N_REQUEST_SCALEFORM_MOVIE, "instructional_buttons");
     if (!NB(N<int>(N_HAS_SCALEFORM_MOVIE_LOADED, g_ibtn))) return;
     static int builtAt = 0;
-    if (Now() - builtAt > 1000) {
-        builtAt = Now();
+    static std::string shown;
+    std::string key;
+    for (auto &b : btns) key += std::to_string(b.first) + b.second;
+    if (key != shown || Now() - builtAt > 1000) {
+        builtAt = Now(); shown = key;
         N<int>(N_BEGIN_SCALEFORM_MOVIE_METHOD, g_ibtn, "CLEAR_ALL"); N(N_END_SCALEFORM_MOVIE_METHOD);
-        const struct { int control; const char *label; } btns[] = {{202, "Back"}, {201, "Select"}};
-        for (int i = 0; i < 2; ++i) {
+        for (int i = 0; i < (int)btns.size(); ++i) {
             N<int>(N_BEGIN_SCALEFORM_MOVIE_METHOD, g_ibtn, "SET_DATA_SLOT");
             N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_INT, i);
-            N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_PLAYER_NAME_STRING, N<const char *>(N_GET_CONTROL_INSTRUCTIONAL_BUTTONS_STRING, 2, btns[i].control, 1));
-            N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_PLAYER_NAME_STRING, btns[i].label);
+            N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_PLAYER_NAME_STRING, N<const char *>(N_GET_CONTROL_INSTRUCTIONAL_BUTTONS_STRING, 2, btns[i].first, 1));
+            N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_PLAYER_NAME_STRING, btns[i].second.c_str());
             N(N_END_SCALEFORM_MOVIE_METHOD);
         }
         N<int>(N_BEGIN_SCALEFORM_MOVIE_METHOD, g_ibtn, "DRAW_INSTRUCTIONAL_BUTTONS"); N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_INT, 0); N(N_END_SCALEFORM_MOVIE_METHOD);
     }
     N(N_DRAW_SCALEFORM_MOVIE_FULLSCREEN, g_ibtn, 255, 255, 255, 255, 0);
 }
+static void MenuButtons() { Buttons({{202, "Back"}, {201, "Select"}}); }
 // the activities' lobbies (Coronas.inc, after every activity)
 static bool CoronaActive();
 static void OpenRaceCorona(int idx);
@@ -4250,8 +4367,10 @@ static void NextJobArena(int mode, bool shared, bool host);
 #include "JobBoard.inc"   // a job's results board
 #include "Races.inc"
 #include "AcidLab.inc"
+#include "JobMaps.inc"   // the places of deathmatches and survivals, the players' own too
 #include "Deathmatch.inc"
 #include "CoronaFE.inc"   // the game's own lobby menu
+#include "JobPhoto.inc"   // the photo on a job's card
 #include "Corona.inc"
 #include "ContactMissions.inc"
 #include "Survival.inc"
@@ -4313,12 +4432,14 @@ static std::vector<std::pair<unsigned, std::string>> PlayersHere() {
 static bool g_passive = false;
 static int g_passiveAt = 0;
 static bool InActivity() {
-    return g_mActive || (g_race.phase != RP_NONE && g_race.phase != RP_LOBBY) || (g_aw.phase != AWP_NONE && g_aw.phase != AWP_LOBBY) ||
+    return CreatorOn() || (g_mActive && !g_m.freemode) || (g_race.phase != RP_NONE && g_race.phase != RP_LOBBY) || (g_aw.phase != AWP_NONE && g_aw.phase != AWP_LOBBY) ||
            (g_sv.phase != SVP_NONE && g_sv.phase != SVP_LOBBY) || (g_dm.phase != DP_NONE && g_dm.phase != DP_LOBBY);
 }
 #include "JobSession.inc"   // a job is played in its own session: no freemode on the map, Online's transition in and out
+#include "JobCreator.inc"   // GTA Online's Creator: the players' own races, deathmatches and survivals
 #include "PauseOnline.inc"   // the ONLINE tab of the pause menu
 #include "WorldJobs.inc"   // the jobs on the map: blip, corona, card
+#include "JobPhotos.inc"   // the photographer of the job cards (by command)
 static void TogglePassive() {
     if (!g_passive && InActivity()) { Notify("~r~Passive Mode is not available during a job."); return; }
     if (Now() - g_passiveAt < 5000) { Notify("Wait a moment before changing Passive Mode again."); return; }
@@ -4393,15 +4514,46 @@ static void HbOpen();
 static void HbFrame();
 static bool HbUsing();
 #include "AptActs.inc"   // GTA Online's apartment activities in our own interiors
+#include "Activities.inc"   // chairs, beds, juice, billiards, computers... everywhere (acts_data.h)
+#include "Interaction.inc"   // the interaction menu's own pages
+#include "Boutiques.inc"   // clothes stores, barbers, tattoo parlours, masks, convenience stores
+#include "CasinoTables.inc"   // the casino's games at their tables and machines
 #include "HeistBoard.inc"   // GTA Online's heist planning board (HEIST_MP) on the apartment wall
+#include "Impromptu.inc"   // Impromptu Race against a player nearby
+#include "Org.inc"   // SecuroServ and the Motorcycle Clubs
 #include "Buzzer.inc"   // GTA Online's apartment buzzer: ring another player's home, the owner lets you in
+
+// any activity under way, and leaving it from the interaction menu (the host's leaving closes it for everyone)
+static bool CanQuitActivity() {
+    return g_mActive || (g_race.phase != RP_NONE && g_race.phase != RP_LOBBY && g_race.phase != RP_RESULTS) || (g_dm.phase != DP_NONE && g_dm.phase != DP_LOBBY && g_dm.phase != DP_RESULTS) ||
+           (g_sv.phase != SVP_NONE && g_sv.phase != SVP_LOBBY) || (g_aw.phase != AWP_NONE && g_aw.phase != AWP_LOBBY && g_aw.phase != AWP_RESULTS);
+}
+static void QuitActivity() {
+    if (g_mActive) { FailMission("You quit the job."); return; }
+    auto leave = [](bool host) {
+        if (host) { if (LO().jobUpdate) LO().jobUpdate(COOP_CLOSED, 0, 0, 0, 0, ""); }
+        else if (LO().jobJoin) LO().jobJoin(0);
+    };
+    if (g_race.phase != RP_NONE) { if (g_race.online) leave(g_race.host); RaceCleanup(); }
+    else if (g_dm.phase != DP_NONE) { leave(g_dm.host); DmCleanup(); }
+    else if (g_sv.phase != SVP_NONE) { if (g_sv.host) SvHostEnd(); else if (!g_sv.solo) leave(false); SvFinish(); }   // the waves survived are paid
+    else if (g_aw.phase != AWP_NONE) { if (!g_aw.solo) leave(g_aw.host); AwCleanup(); }
+}
 
 static void BuildMenu(const Frame &f, std::string &title, std::string &sub, std::vector<Item> &items) {
     items.clear();
     switch (f.id) {
     case M_MAIN: {
         title = "Interaction Menu"; sub = "INTERACTION MENU";
-        if (g_mActive) items.push_back({"Quit Job", "", "Abandon the current mission.", [] { CloseMenu(); FailMission("You quit the job."); }});
+        const bool job = InActivity();   // in a job Online leaves out what belongs to freemode
+        if (CanQuitActivity()) {   // asked twice, like Online's "Are you sure you want to quit?"
+            static int asked = 0;
+            bool sure = Now() - asked < 5000;
+            items.push_back({"Quit Job", sure ? "Confirm" : "", sure ? "Are you sure you want to quit?" : "Leave this job and go back to the session.", [sure] {
+                if (!sure) { asked = Now(); return; }
+                asked = 0; CloseMenu(); QuitActivity();
+            }});
+        }
         {   // Quick GPS: left / right through the destinations, select to set the waypoint (Online's PIM_TQGPS)
             items.push_back({"Quick GPS", "< " + std::string(QGPS[g_qgps].name) + " >", "Select to place your waypoint at a set location.",
                              [] { QuickGps(); }, nullptr, [](int d) { g_qgps = (g_qgps + d + NQGPS) % NQGPS; }});
@@ -4410,16 +4562,18 @@ static void BuildMenu(const Frame &f, std::string &title, std::string &sub, std:
             int pi = g_inside;
             items.push_back({PROPS[pi].name, ">", "Manage this business.", [pi] { Open(M_BIZONE, pi); }});
         }
-        items.push_back({"Health and Ammo", ">", "Snacks, body armor and ammo.", [] { Open(M_INV); }});
+        if (!job) OrgMainRow(items);
+        items.push_back({"Health and Ammo", ">", "Eat snacks, wear body armor and buy ammo.", [] { Open(M_INV); }});
         items.push_back({"Appearance", ">", "Walk style, mood and accessories.", [] { Open(M_STYLE); }});
         items.push_back({"Manage Vehicles", ">", "Request, return or sell your personal vehicles.", [] { Open(M_VEH); }});
-        items.push_back({"Services", ">", "Lester, Ammu-Nation, your special vehicles and the Acid Lab.", [] { Open(M_SERVICES); }});
-        {
+        if (!job) items.push_back({"Services", ">", "Lester, Ammu-Nation, your special vehicles and the Acid Lab.", [] { Open(M_SERVICES); }});
+        if (!job) {
             std::string busy = g_race.phase == RP_LOBBY || g_aw.phase == AWP_LOBBY || g_sv.phase == SVP_LOBBY || g_dm.phase == DP_LOBBY ? "Lobby" :
                                g_mActive || g_aw.phase != AWP_NONE || g_sv.phase != SVP_NONE ? "Playing" : "";
             items.push_back({"Activities", busy.empty() ? ">" : busy, "Contact missions, heists, races, Arena War, Survival, Deathmatch and the other players' jobs.", [] { Open(M_ACTIVITIES); }});
         }
-        items.push_back({"Properties", ">", "Your properties and businesses, Real Estate, the vehicle websites and the Internet.", [] { Open(M_PROPHUB); }});
+        if (!job) items.push_back({"Properties", ">", "Your properties and businesses, Real Estate, the vehicle websites and the Internet.", [] { Open(M_PROPHUB); }});
+        if (!PlayersHere().empty() && Freemode()) items.push_back({"Impromptu Race", ">", "Race a player nearby to a destination.", [] { Open((MenuId)1234); }});
         {   // Highlight Player: the chosen player's blip flashes (Online's PIM_TITLE12)
             auto ps = PlayersHere();
             if (!ps.empty()) {
@@ -4430,13 +4584,20 @@ static void BuildMenu(const Frame &f, std::string &title, std::string &sub, std:
                                  [](int d) { g_hlSel += d; }});
             }
         }
+        if (!job) {   // where you respawn (Online's PIM_TSPAWN)
+            std::vector<std::string> homes = {""};
+            for (auto &p : PROPS) if (Owns(p.name) && !TYPES[p.type].business) homes.push_back(p.name);
+            int at = 0; for (int i = 0; i < (int)homes.size(); ++i) if (homes[i] == g_spawnProp) at = i;
+            items.push_back({"Spawn Location", "< " + (at ? homes[at] : std::string("Last Location")) + " >", "Where you respawn in freemode.", nullptr, nullptr, [homes, at](int d) {
+                g_spawnProp = homes[(at + d + (int)homes.size()) % (int)homes.size()]; Save(); RefreshPropertyBlips(); }});
+        }
         items.push_back({"Map Blip Options", ">", "Choose which blips are shown on the map and radar.", [] { Open(M_BLIPS); }});
         items.push_back({"Preferences", ">", "Online map and other settings.", [] { Open(M_OPTIONS); }});
-        items.push_back({g_passive ? "Disable Passive Mode" : "Enable Passive Mode", "",
+        if (!job) items.push_back({g_passive ? "Disable Passive Mode" : "Enable Passive Mode", "",
                          g_passive ? "Turn passive mode off: you can attack and be attacked by other players again." :
                                      "In passive mode other players can't hurt you, and you can't use weapons against them.",
                          [] { TogglePassive(); }});
-        items.push_back({"Kill Yourself", "", "Respawn at your home or the nearest hospital.", [] { CloseMenu(); N(N_SET_ENTITY_HEALTH, Me(), 0, 0, 0); }});
+        if (!job) items.push_back({"Kill Yourself", "", "Respawn at your home or the nearest hospital.", [] { CloseMenu(); N(N_SET_ENTITY_HEALTH, Me(), 0, 0, 0); }});
         break;
     }
     case M_STYLE: {
@@ -4471,31 +4632,21 @@ static void BuildMenu(const Frame &f, std::string &title, std::string &sub, std:
         if (MapPack()) items.push_back({"Isla Neon", ">", "Your island from goricito.cc, in the ocean west of Los Santos.", [] { Open(M_ISLAND); }});
         break;
     }
-    case M_INV: {
-        title = "Health and Ammo"; sub = "HEALTH AND AMMO";
-        static const char *names[3] = {"P's & Q's", "EgoChaser", "Meteorite"};
-        static const int heal[3] = {15, 30, 50}, price[3] = {1, 5, 10};
-        for (int i = 0; i < 3; ++i) {
-            items.push_back({std::string("Eat ") + names[i], std::to_string(g_snacks[i]), "+" + std::to_string(heal[i]) + "% health.", [i] {
-                if (g_snacks[i] <= 0) { Notify(std::string("You have no ") + names[i] + " left."); return; }
-                int me = Me(), maxh = N<int>(N_GET_ENTITY_MAX_HEALTH, me), h = N<int>(N_GET_ENTITY_HEALTH, me);
-                int nh = h + (maxh - 100) * heal[i] / 100; if (nh > maxh) nh = maxh;
-                N(N_SET_ENTITY_HEALTH, me, nh, 0, 0);
-                g_snacks[i]--; Save();
-            }});
-            items.push_back({std::string("Buy ") + names[i], Money(price[i]), "Adds one to your inventory.", [i] { if (Pay(price[i])) { g_snacks[i]++; Save(); } }});
-        }
-        items.push_back({"Super Heavy Armor", Money(2500), "Full body armor.", [] { if (Pay(2500)) { N(N_SET_PED_ARMOUR, Me(), 100); Notify("Armor equipped."); } }});
+    case M_INV:   // Interaction.inc has the pages
+        title = "Interaction Menu"; sub = "HEALTH AND AMMO";
+        items.push_back({"Snacks", ">", "Eat a snack to get some health back.", [] { Open((MenuId)1230); }});
+        items.push_back({"Body Armor", ">", "Wear the armor you carry.", [] { Open((MenuId)1231); }});
+        items.push_back({"Ammo", ">", "Buy ammo for your weapons.", [] { Open((MenuId)1232); }});
         break;
-    }
     case M_VEH:
         title = "Vehicles"; sub = "PERSONAL VEHICLES (" + std::to_string(g_garage.size()) + ")";
         if (Exists(g_personal)) items.push_back({"Return Personal Vehicle", "", "Stores it (with all its mods) back in its garage.", [] { StorePersonal(true); }});
+        if (Exists(g_personal)) items.push_back({"Remote Functions", ">", "Engine, lights and doors of your personal vehicle.", [] { Open((MenuId)1233); }});
         if (g_garage.empty()) items.push_back({"(no vehicles)", "", "Buy vehicles on the vehicle websites.", [] {}});
         for (int i = 0; i < (int)g_garage.size(); ++i) {
             bool out = i == g_personalIdx && Exists(g_personal);
             std::string where = GarageLabel(g_garage[i].prop);
-            items.push_back({"Request " + CarName(g_garage[i].model), out ? "OUT" : where.substr(0, 14), "Your mechanic delivers it (stored at: " + where + ").", [i] { CloseMenu(); RequestVehicle(i); }});
+            items.push_back({CarName(g_garage[i].model), out ? "Out" : "Request", "Your mechanic delivers it. Stored at " + where + ".", [i] { CloseMenu(); RequestVehicle(i); }});
         }
         if (!g_garage.empty()) items.push_back({"Sell Vehicles", ">", "Sell back for half the price.", [] { Open(M_SELL); }});
         break;
@@ -4647,7 +4798,7 @@ static void BuildMenu(const Frame &f, std::string &title, std::string &sub, std:
         if (type == T_DATACENTER) items.push_back({"Hacking Contract", "", "Break into a corporate server for a client.", [pi] { CloseMenu(); HackContract(pi); }});
         if (type == T_SALVAGE) items.push_back({"Salvage Yard Robbery", "", "Steal a high-end car from a gang garage and salvage it.", [pi] { CloseMenu(); SalvageRobbery(pi); }});
         if (type == T_BAIL) items.push_back({"Bounty Target", "", "Bring a bail jumper in alive.", [pi] { CloseMenu(); BountyTarget(pi); }});
-        if (type == T_GARMENT) items.push_back({"Sabotage Job", "", "The hacker's job: destroy a contractor's servers.", [pi] { CloseMenu(); SabotageJob(pi); }});
+        if (type == T_GARMENT) items.push_back({"Darnell Inc.", "", "Open The FIB Files: Jodi's preps and finales.", [pi] { CloseMenu(); BizOpenDarnell(-2); }});
         break;
     }
     case M_HEISTS:
@@ -4761,7 +4912,7 @@ static void BuildMenu(const Frame &f, std::string &title, std::string &sub, std:
         items.push_back({"Isla Neon Life", g_optIsland ? "ON" : "OFF", "Traffic, people and parked vehicles on the island.", [] { g_optIsland = !g_optIsland; Save(); }});
         break;
     default:
-        if (!CasinoMenu((int)f.id, title, sub, items) && !SpvMenu(f, title, sub, items) && !ShopsMenu(f, title, sub, items) && !ModShopMenu(f, title, sub, items) && !RacesMenu(f, title, sub, items) && !AcidMenu(f, title, sub, items) && !DmMenu(f, title, sub, items) && !ContactMenu(f, title, sub, items) && !SvMenu(f, title, sub, items) && !ArenaWarMenu(f, title, sub, items) && !YachtMenu(f, title, sub, items) && !AptMenu(f, title, sub, items)) GarageMenu((int)f.id, title, sub, items);
+        if (!CasinoMenu((int)f.id, title, sub, items) && !SpvMenu(f, title, sub, items) && !ShopsMenu(f, title, sub, items) && !BoutiqueMenu(f, title, sub, items) && !InteractionMenu(f, title, sub, items) && !OrgMenu(f, title, sub, items) && !JcMenu(f, title, sub, items) && !ImpromptuMenu(f, title, sub, items) && !ModShopMenu(f, title, sub, items) && !RacesMenu(f, title, sub, items) && !AcidMenu(f, title, sub, items) && !DmMenu(f, title, sub, items) && !ContactMenu(f, title, sub, items) && !SvMenu(f, title, sub, items) && !ArenaWarMenu(f, title, sub, items) && !YachtMenu(f, title, sub, items) && !AptMenu(f, title, sub, items)) GarageMenu((int)f.id, title, sub, items);
         break;
     }
 }
@@ -4771,6 +4922,23 @@ static int g_navHeld = 0, g_navNext = 0;
 // top-left of the safe zone; header: CommonMenu/Interaction_bgd with the player's name (or a shop's banner);
 // subtitle bar with the section in blue and "n / N"; gradient_bgd rows, gradient_nav on the selected one;
 // the up/down arrows when the list scrolls; the description box; Select / Back instructional buttons.
+// the banner of a shop's menu, by its title; its submenus keep it
+static const char *BannerFor(const std::string &title) {
+    static const struct { const char *title, *banner; } B[] = {{"Ammu-Nation", "ShopUI_Title_GunClub"}, {"Cashier", "ShopUI_Title_Casino"}, {"Weapon Workshop", "ShopUI_Title_GR_GunMod"},
+        {"Vehicle Workshop", "ShopUI_Title_IE_ModGarage"}, {"Arena War", "ShopUI_Title_ArenaWar"}, {"Hangar", "ShopUI_Title_SM_Hangar"}, {"Acid Lab", "ShopUI_Title_FreakShop"}, {"Dax", "ShopUI_Title_FreakShop"},
+        {"Los Santos Customs", "ShopUI_Title_CarMod"}, {"Benny's", "ShopUI_Title_SuperMod"}, {"Heists", "ShopUI_Title_Heist"}};
+    for (auto &b : B) if (title == b.title) return b.banner;
+    return nullptr;
+}
+static std::vector<const char *> g_banners;   // of each open menu
+static const char *MenuBanner(const std::string &title) {
+    if (g_menuBanner) return g_menuBanner;
+    size_t n = g_stack.size();
+    if (!n) return nullptr;
+    g_banners.resize(n, nullptr);
+    const char *b = BannerFor(title);
+    return g_banners[n - 1] = b ? b : n > 1 ? g_banners[n - 2] : nullptr;
+}
 static void MenuDraw(const Frame &f, const std::string &title, const std::string &sub, const std::vector<Item> &items) {
     N(N_REQUEST_STREAMED_TEXTURE_DICT, "CommonMenu", 0);
     bool cm = NB(N<int>(N_HAS_STREAMED_TEXTURE_DICT_LOADED, "CommonMenu"));
@@ -4779,28 +4947,29 @@ static void MenuDraw(const Frame &f, const std::string &title, const std::string
     float y = m + 0.018f;   // top edge of the next block
     // header
     const float hh = 0.0898f;
-    if (g_menuBanner && NB(N<int>(N_HAS_STREAMED_TEXTURE_DICT_LOADED, g_menuBanner))) {   // a shop's own banner
-        N(N_DRAW_SPRITE, g_menuBanner, g_menuBanner, x, y + hh / 2, w, hh, 0.f, 255, 255, 255, 255, 0, 0);
+    const char *banner = MenuBanner(title);
+    if (banner && NB(N<int>(N_HAS_STREAMED_TEXTURE_DICT_LOADED, banner))) {   // a shop's own banner
+        N(N_DRAW_SPRITE, banner, banner, x, y + hh / 2, w, hh, 0.f, 255, 255, 255, 255, 0, 0);
     } else {
-        if (g_menuBanner) N(N_REQUEST_STREAMED_TEXTURE_DICT, g_menuBanner, 0);
+        if (banner) N(N_REQUEST_STREAMED_TEXTURE_DICT, banner, 0);
         if (cm) N(N_DRAW_SPRITE, "CommonMenu", "interaction_bgd", x, y + hh / 2, w, hh, 0.f, 255, 255, 255, 255, 0, 0);
         else Rect(x, y + hh / 2, w, hh, 25, 85, 160, 255);
         bool interaction = !g_stack.empty() && g_stack.front().id == M_MAIN;   // the Interaction Menu: the player's name, like Online's
         if (interaction && g_myName.empty() && LO().getPlayerName) { char b[64] = {0}; LO().getPlayerName(b, sizeof b); g_myName = b; }
         std::string head = interaction && !g_myName.empty() ? g_myName : title;
-        float hs = head.size() > 20 ? 0.6f : 0.75f;
+        float hs = head.size() > 20 ? 0.6f : head.size() > 16 ? 0.67f : 0.75f;
         Text(head, left + 0.012f, y + hh / 2 - hs * 0.037f, hs, 0, 255, 255, 255, 255, 1);
     }
     y += hh;
     // subtitle: section in blue, "n / N"
     Rect(x, y + rowH / 2, w, rowH, 0, 0, 0, 255);
-    std::string s = sub;
+    std::string s = banner && !g_menuBanner && !BannerFor(title) ? title : sub;   // under a shop's banner: the page's own name
     for (char &c : s) c = (char)toupper((unsigned char)c);
     Text(s, left + 0.005f, y + 0.0045f, ts, 0, 93, 182, 229, 255, 1);
     Text(std::to_string(f.sel + 1) + " / " + std::to_string(items.size()), x, y + 0.0045f, ts, 0, 93, 182, 229, 255, 2, left + w - 0.005f);
     y += rowH;
     // rows
-    const int visible = g_menuBanner ? 10 : 7;
+    const int visible = banner ? 10 : 7;
     int first = f.sel - visible + 1; if (first < 0) first = 0;
     int shown = std::min(visible, (int)items.size() - first);
     if (cm) N(N_DRAW_SPRITE, "CommonMenu", "gradient_bgd", x, y + rowH * shown / 2, w, rowH * shown, 0.f, 255, 255, 255, 255, 0, 0);
@@ -4829,6 +4998,10 @@ static void MenuDraw(const Frame &f, const std::string &title, const std::string
             Text(v, x, y + 0.0045f, ts, 0, 0, 0, 0, 255, 2, rx);
             N(N_DRAW_SPRITE, "CommonMenu", "arrowright", rx + 0.0075f, y + rowH / 2, 0.0115f, 0.0204f, 0.f, 0, 0, 0, 255, 0, 0);
             N(N_DRAW_SPRITE, "CommonMenu", "arrowleft", rx - vw - 0.0075f, y + rowH / 2, 0.0115f, 0.0204f, 0.f, 0, 0, 0, 255, 0, 0);
+        } else if (r.size() > 1 && r[0] == '#') {   // an icon of the game's shops: "#clothing", "#garage"...; "#tick" has one version
+            std::string tex = r == "#tick" ? "shop_tick_icon" : "shop_" + r.substr(1) + "_icon_" + (sel ? "b" : "a");
+            int k = r == "#tick" && sel ? 0 : 255;
+            if (cm) N(N_DRAW_SPRITE, "CommonMenu", tex.c_str(), left + w - 0.0135f, y + rowH / 2, 0.0235f, 0.0418f, 0.f, k, k, k, 255, 0, 0);
         } else if (!r.empty()) {
             if (list) r = r.substr(2, r.size() - 4);
             Text(r, x, y + 0.0045f, ts, 0, c, c, c, 255, 2, left + w - 0.005f);
@@ -4852,14 +5025,15 @@ static void MenuDraw(const Frame &f, const std::string &title, const std::string
         if (cm) N(N_DRAW_SPRITE, "CommonMenu", "gradient_bgd", x, y + dh / 2, w, dh, 0.f, 255, 255, 255, 255, 0, 0);
         else Rect(x, y + dh / 2, w, dh, 0, 0, 0, 160);
         TextLong(d, left + 0.005f, y + 0.004f, ts, 255, 255, 255, left + 0.005f, left + w - 0.005f);
+        y += dh;
     }
-    MenuButtons();
+    BoutiquePalette(left, y, w); AmmuStats(left, y, w);
+    if (g_menuTurn) Buttons({{202, "Back"}, {201, "Select"}, {206, "Turn"}, {205, "Turn"}}); else MenuButtons();
 }
+static int g_navRepeats = 0;
 static void MenuTick() {
     if (!g_menuOpen || g_stack.empty()) return;
-    // Block weapon/phone/attack controls while browsing
-    static const int block[] = {24, 25, 37, 27, 140, 141, 142, 257, 263, 264, 14, 15, 16, 17, 85, 80, 19, 0, 199, 200, 51};
-    for (int c : block) N(N_DISABLE_CONTROL_ACTION, 0, c, 1);
+    // what the game may still hear meanwhile: ControlsTick (Controls.inc)
     N(N_HIDE_HELP_TEXT_THIS_FRAME);
     N(N_SHOW_HUD_COMPONENT_THIS_FRAME, 3);
 
@@ -4871,18 +5045,20 @@ static void MenuTick() {
     if (f.sel >= (int)items.size()) f.sel = (int)items.size() - 1;
     {
         long long key = ((long long)g_stack.size() << 48) ^ ((long long)f.id << 32) ^ ((long long)(f.param & 0xffff) << 16) ^ (long long)f.sel;
-        if (key != g_hoverKey) { g_hoverKey = key; if (items[f.sel].hover) items[f.sel].hover(); }
+        if (key != g_hoverKey && g_navRepeats < 2) { g_hoverKey = key;   // a held key flies past the rows: shown when it stops
+            if (items[f.sel].hover) items[f.sel].hover(); }
     }
 
     // Input (keyboard arrows/Enter/Backspace or pad), with auto-repeat
     int now = Now();
-    bool up = NB(N<int>(N_IS_CONTROL_PRESSED, 2, 188)), down = NB(N<int>(N_IS_CONTROL_PRESSED, 2, 187));
-    bool left = NB(N<int>(N_IS_CONTROL_PRESSED, 2, 189)), right = NB(N<int>(N_IS_CONTROL_PRESSED, 2, 190));
+    bool up = PadHeld(188), down = PadHeld(187);
+    bool left = PadHeld(189), right = PadHeld(190);
     if (up || down) {
         if (!g_navHeld || now >= g_navNext) {
             f.sel = (f.sel + (down ? 1 : -1) + (int)items.size()) % (int)items.size();
             Sound("NAV_UP_DOWN", "HUD_FRONTEND_DEFAULT_SOUNDSET");
-            g_navNext = now + (g_navHeld ? 70 : 350);
+            g_navRepeats = g_navHeld ? g_navRepeats + 1 : 0;
+            g_navNext = now + (!g_navHeld ? 350 : g_navRepeats > 25 ? 33 : 70);
             g_navHeld = 1;
         }
     } else if ((left || right) && items[f.sel].cycle) {   // "< value >" rows: left / right
@@ -4892,14 +5068,14 @@ static void MenuTick() {
             g_navNext = now + (g_navHeld ? 120 : 350);
             g_navHeld = 1;
         }
-    } else g_navHeld = 0;
-    if (NB(N<int>(N_IS_CONTROL_JUST_PRESSED, 2, 201))) {
+    } else g_navHeld = g_navRepeats = 0;
+    if (PadJust(201)) {
         Sound("SELECT", "HUD_FRONTEND_DEFAULT_SOUNDSET");
         std::function<void()> act = items[f.sel].act;
         if (act) act();
         return;
     }
-    if (NB(N<int>(N_IS_CONTROL_JUST_PRESSED, 2, 202)) || NB(N<int>(N_IS_DISABLED_CONTROL_JUST_PRESSED, 0, 199)) || NB(N<int>(N_IS_DISABLED_CONTROL_JUST_PRESSED, 0, 200))) {
+    if (PadJust(202) || NB(N<int>(N_IS_DISABLED_CONTROL_JUST_PRESSED, 0, 199)) || NB(N<int>(N_IS_DISABLED_CONTROL_JUST_PRESSED, 0, 200))) {
         Sound("BACK", "HUD_FRONTEND_DEFAULT_SOUNDSET");
         if (g_menuBackHook && g_menuBackHook(f)) return;
         g_stack.pop_back();
@@ -5001,35 +5177,6 @@ static void Events() {
     }
 }
 
-// Sell stolen cars at LS Customs (press E / D-pad right inside), once every 48 minutes
-static int g_lastSold = -100000000;
-static void SellCars() {
-    static const float shops[][3] = {{-365.4f, -131.8f, 37.9f}, {731.8f, -1088.9f, 22.2f}, {-1155.5f, -2005.4f, 13.2f}, {1175.0f, 2640.0f, 37.8f}, {110.9f, 6626.4f, 31.8f}};
-    int me = Me();
-    if (g_menuOpen || !InAnyVehicle()) return;
-    int v = MyVehicle();
-    if (v == g_personal || v == g_mVeh) return;
-    for (int k = 0; k < 10; ++k) if (v == g_garCar[k]) return;
-    Vec3 mp = Pos(me); bool atShop = false;
-    for (auto &s : shops) if (Dist(mp, V3(s[0], s[1], s[2])) < 15.f) atShop = true;
-    if (!atShop) return;
-    Help("Press ~INPUT_CONTEXT~ to sell this vehicle to LS Customs.");
-    if (!JustPressed(51) && !g_wantSell) return;
-    g_wantSell = false;
-    if (Now() - g_lastSold < 48 * 60000) { Notify("LS Customs won't buy another car yet. Come back later."); return; }
-    int cls = N<int>(N_GET_VEHICLE_CLASS, v);
-    int value = 1000 + (cls == 7 ? 8000 : cls == 6 ? 6000 : cls == 5 ? 5000 : 2000) + Rand(2000);
-    if (N<float>(N_GET_VEHICLE_BODY_HEALTH, v) < 900.f) value = value * 7 / 10;
-    g_lastSold = Now();
-    N(N_TASK_LEAVE_VEHICLE, me, v, 0);
-    Wait(1500);
-    N(N_SET_ENTITY_AS_MISSION_ENTITY, v, 1, 1);
-    N(N_DELETE_VEHICLE, &v);
-    AddCash(value);
-    Subtitle("Vehicle sold for ~g~" + Money(value), 4000);
-    GiveRP(100, "vehicle sold");
-}
-
 // RP for kills and escaping the cops; respawn at your home
 static std::set<int> g_counted;
 static int g_lastScan = 0, g_maxWanted = 0;
@@ -5068,11 +5215,14 @@ static void Progress() {
 }
 
 #include "Traffic.inc"
+#include "Controls.inc"   // what the game may still hear while one of the menus is up
+#include "EngineOnline.inc"   // the engine's story-mode wheels, colours, bars and abilities
+#include "IslandWater.inc"    // Isla Neon's real water in the pools, calm sea, lava
+#include "StoryScripts.inc"   // story mode's own scripts, stopped while YOU plays
+#include "OnlineMap.inc"      // every building in GTA Online's state while YOU plays
 #include "Knoway.inc"
 
-// ---------------------------------------------------------------- Isla Neon on the map (radar + pause map): area blips
-static std::vector<int> g_mapBlips;
-static int g_mapColours[7] = {5, 25, 40, 39, 4, 62, 4};    // sand, grass, rock, city ground, road, building, runway (HUD colours)
+// Isla Neon's map is part of the game's own map tiles (IslandBuilder MapVec.cs, tools_mapvec.py)
 // ---------------------------------------------------------------- Mile High Club: the finished tower replaces the construction site
 static void MhcInit() {
     if (!MapPack()) return;   // the construction site stays as the game has it
@@ -5085,41 +5235,21 @@ static void MhcInit() {
     }
     Log("mile high club: %d construction models hidden", n);
 }
-static void BuildIslandMap() {
-    for (int &b : g_mapBlips) RemoveBlip(b);
-    g_mapBlips.clear();
-    if (!MapPack()) return;
-    for (const MapRect &r : ISLAND_MAP) {
-        int b = N<int>(N_ADD_BLIP_FOR_AREA, r.cx, r.cy, 0.f, r.w, r.h);
-        if (!b) continue;
-        N(N_SET_BLIP_ROTATION, b, (int)r.rot);
-        N(N_SET_BLIP_COLOUR, b, g_mapColours[r.kind]);
-        N(N_SET_BLIP_ALPHA, b, 255);
-        N(N_SET_BLIP_DISPLAY, b, 8);
-        N(N_SET_BLIP_PRIORITY, b, r.kind >= 4 ? (r.kind == 5 ? 3 : 2) : 1);
-        N(N_SET_BLIP_AS_SHORT_RANGE, b, 1);         // no off-radar markers on the radar edge
-        N(N_SET_BLIP_HIDDEN_ON_LEGEND, b, 1);
-        g_mapBlips.push_back(b);
-    }
-    Log("island map: %d area blips", (int)g_mapBlips.size());
-}
-// far from the island the radar draws these big area blips badly: there they only show on the pause map
-static void IslandMapTick() {
-    static int next = 0, mode = -1;
-    if (Now() < next || g_mapBlips.empty()) return;
-    next = Now() + 1500;
-    int want = IslandNear(Pos(Me()), 900.f) ? 8 : 3;
-    if (want == mode) return;
-    mode = want;
-    for (int b : g_mapBlips) N(N_SET_BLIP_DISPLAY, b, want);
-}
-
 // ---------------------------------------------------------------- Test commands (GoriOnline.cmd next to the .asi, one command per line)
 static int g_lastCmd = 0;
 static void ApplyOnlineMap(bool force);
 static int g_testCam = 0;
 static std::vector<int> *g_testObjs = nullptr;
+static int g_testFps = 0;   // "fpscap 30": test sessions only, the console runs cooler (the game's thread waits here)
 static void CommandTick() {
+    if (g_testFps > 0) {
+        static LARGE_INTEGER last{}, freq{};
+        if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
+        LARGE_INTEGER t; QueryPerformanceCounter(&t);
+        double left = 1000.0 / g_testFps - (t.QuadPart - last.QuadPart) * 1000.0 / freq.QuadPart;
+        if (left > 1.0 && left < 200.0) Sleep((DWORD)left);
+        QueryPerformanceCounter(&last);
+    }
     if (Now() - g_lastCmd < 1000) return;
     g_lastCmd = Now();
     std::string path = g_dir + "GoriOnline.cmd";
@@ -5134,8 +5264,55 @@ static void CommandTick() {
         auto a = Split(l, ' ');
         std::string rest = l.size() > a[0].size() ? l.substr(a[0].size() + 1) : "";
         auto F = [&](size_t i) { return i < a.size() ? (float)std::atof(a[i].c_str()) : 0.f; };
-        if (SfDebugCommand(a) || FeDebugCommand(a)) {}
+        if (BoutiqueDebugCommand(a) || SfDebugCommand(a) || FeDebugCommand(a)) {}
+        else if (a[0] == "bars" && a.size() > 1) EoBars((int)F(1));   // the radar's bars: 1 story, 2 Online
+        else if (a[0] == "peek" && a.size() > 2) {   // peek <offset in the exe> <dwords>
+            auto *at = (uint32_t *)((uint8_t *)GetModuleHandleA(nullptr) + std::strtoull(a[1].c_str(), nullptr, 16));
+            std::string o; char b[16];
+            for (int k = 0; k < (int)F(2) && k < 40; ++k) { std::snprintf(b, sizeof b, " %x", at[k]); o += b; }
+            Log("peek %s:%s", a[1].c_str(), o.c_str());
+        }
+        else if (a[0] == "nat" && a.size() > 1) {   // any native by its hash: ints, floats (with a dot) and "strings"
+            shv_nativeInit(std::strtoull(a[1].c_str(), nullptr, 16));
+            static std::string keep[12];
+            for (size_t k = 2; k < a.size() && k < 14; ++k) {
+                if (a[k][0] == '"') { keep[k - 2] = a[k].substr(1); shv_nativePush64((uint64_t)keep[k - 2].c_str()); }
+                else if (a[k].find('.') != std::string::npos) { float v = std::strtof(a[k].c_str(), nullptr); uint64_t u = 0; memcpy(&u, &v, 4); shv_nativePush64(u); }
+                else shv_nativePush64((uint64_t)std::strtoll(a[k].c_str(), nullptr, 0));
+            }
+            uint64_t *r = shv_nativeCall(); Log("nat %s = %lld (%f)", a[1].c_str(), r ? (long long)*r : 0, r ? *(float *)r : 0.f);
+        }
         else if (a[0] == "tp") Teleport(F(1), F(2), F(3), F(4));
+        else if (a[0] == "islinfo") IslandLifeInfo();
+        else if (a[0] == "gaprobe") GaProbe();
+        else if (a[0] == "gacheck") GaCheck();
+        else if (a[0] == "poolgap") PoolGap();
+        else if (a[0] == "kick") KickTest();
+        else if (a[0] == "seattest") SeatTest();
+        else if (a[0] == "gatune" && a.size() > 2) {      // live numbers: gatune <what> <value>
+            if (a[1] == "fwd") g_gaFwd = F(2); else if (a[1] == "up") g_gaUp = F(2); else if (a[1] == "bathup") g_bathUp = F(2); else if (a[1] == "bathfwd") g_bathFwd = F(2); else if (a[1] == "bathturn") g_bathTurn = F(2);
+            else if (a[1] == "smoke") { g_smokeK = F(2); if (a.size() > 3) g_smokeUp = F(3); LavaFxStop(); g_lavaFxT = 0; } else if (a[1] == "gymup") g_gymUp = F(2); else if (a[1] == "gymfwd") g_gymFwd = F(2); else if (a[1] == "gymturn") g_gymTurn = F(2);
+            else if (a[1] == "bedup") g_bedUp = F(2); else if (a[1] == "bedalong") g_bedAlong = F(2); else if (a[1] == "sit" && a.size() > 3) g_sitUp[(int)F(2) % 7] = F(3);
+        }
+        else if (a[0] == "gause" && a.size() > 1) GaUse(a[1][0], (int)F(2));
+        else if (a[0] == "pc") ComputerCommand((int)F(1));
+        else if (a[0] == "pcgo") ComputerGo(rest);
+        else if (a[0] == "pcinfo") ComputerInfo();
+        else if (a[0] == "pcev" && a.size() > 1) BrSend((unsigned)F(1), (int)F(2), (int)F(3), (int)F(4), (int)F(5));
+        else if (a[0] == "harbour") HarbourInfo();
+        else if (a[0] == "poolshot") { if (g_ga.i >= 0 && GACTS[g_ga.i].kind == 'X') { g_pg.aim += F(1); PgShoot(g_pg.aim, F(2)); } }
+        else if (a[0] == "tapkey" && a.size() > 1) { N(N_SET_CONTROL_VALUE_NEXT_FRAME, 0, (int)F(1), 1.f); }
+        else if (a[0] == "islpools") {   // drops you into every pool of the island: does one swim there? (tests)
+            Vec3 was = Pos(Me()); int ok = 0, n = ISL_CNT(ISLAND_POOLS), i = 0;
+            for (const float *q : ISLAND_POOLS) { N(N_SET_ENTITY_COORDS, Me(), q[0] + q[2] * 0.4f, q[1], q[5] + 1.f, 0, 0, 0, 0); Wait(i ? 2600 : 6000); Vec3 p = Pos(Me()); bool in = NB(N<int>(N_IS_ENTITY_IN_WATER, Me())), sw = NB(N<int>(N_IS_PED_SWIMMING, Me())); ok += q[6] < 1.2f ? in : sw; Log("pool %d at %.0f %.0f depth %.1f: in water %d swimming %d, %.2f m from the surface", i++, q[0], q[1], q[6], in, sw, p.z - q[5]); }
+            N(N_SET_ENTITY_COORDS, Me(), was.x, was.y, was.z - 1.f, 0, 0, 0, 0); Log("pools: %d of %d fine", ok, n);
+        }
+        else if (a[0] == "fxat" && a.size() > 6) {   // fxat <asset> <effect> <x> <y> <z> <scale>: a looped effect there, seen from afar (tests); fxat - - 0 0 0 0 ends it
+            static int fxa = 0; if (fxa) N(N_STOP_PARTICLE_FX_LOOPED, fxa, 0); fxa = 0;
+            if (a[1] != "-") { N(N_REQUEST_NAMED_PTFX_ASSET, a[1].c_str()); for (int k = 0; k < 60 && !NB(N<int>(N_HAS_NAMED_PTFX_ASSET_LOADED, a[1].c_str())); ++k) Wait(20); N(N_USE_PARTICLE_FX_ASSET, a[1].c_str()); fxa = N<int>(N_START_PARTICLE_FX_LOOPED_AT_COORD, a[2].c_str(), F(3), F(4), F(5), 0.f, 0.f, 0.f, F(6), 0, 0, 0, 0); if (fxa) N(N_SET_PARTICLE_FX_LOOPED_FAR_CLIP_DIST, fxa, 2500.f); Log("fxat %s/%s: %d", a[1].c_str(), a[2].c_str(), fxa); }
+        }
+        else if (a[0] == "islfly" && a.size() > 1) { if (g_islFl.state) FlightEnd(); g_islTestPlane = a[1]; g_islFl.next = 0; }
+        else if (a[0] == "islife" && a.size() > 1) { g_optIsland = a[1] != "0"; Log("island life %s", g_optIsland ? "on" : "off"); }      // tests: what it costs
         else if (a[0] == "island") IslandArrive(ISLAND_SPAWN[0], ISLAND_SPAWN[1], ISLAND_SPAWN[2], ISLAND_SPAWN[3]);
         else if (a[0] == "propinfo") BuzzPropInfo(rest);
         else if (a[0] == "enter") { int i = FindProp(rest); if (i >= 0) EnterProperty(i); }
@@ -5203,6 +5380,7 @@ static void CommandTick() {
             if (rest == "Ballistic") { if (g_bal.on) BallisticOff(false); g_cust.erase(BAL_OWNED); }
             Save(); Log("delspv %s", rest.c_str());
         }
+        else if (a[0] == "quitact") QuitActivity();   // quitact: Quit Job, whatever it is (test)
         else if (a[0] == "quitjob") { if (g_mActive) FailMission("Quit (test)"); }
         else if (a[0] == "testjob") {   // 3 walk-to points east of the player: a co-op job worth $5,000 to each member
             Vec3 p = Pos(Me());
@@ -5431,8 +5609,12 @@ static void CommandTick() {
         else if (a[0] == "hbready") { g_heistReadyAt = 0; Save(); Log("hbready: no cooldown"); }   // hbready: Lester's cooldown after a finale cleared (test)
         else if (a[0] == "cmcor" && a.size() > 2) { int c = std::atoi(a[1].c_str()) % NCONTACTS; OpenCorona(ContactCorona(c, std::min(std::atoi(a[2].c_str()), CONTACTS[c].count - 1))); }   // cmcor <contact> <mission>: its lobby (test)
         else if (a[0] == "corsel" && a.size() > 1) { if (CoronaActive()) { g_cor.sel = std::atoi(a[1].c_str()); Log("corsel: %d of %d", g_cor.sel, (int)g_corActs.size()); } }   // corsel n: the lobby's row n; corgo: Select; corback: Back (test)
+        else if (a[0] == "jobphotos") { if (a.size() > 1 && a[1] == "stop") JpEnd(); else JobPhotosRun(a.size() > 1 ? a[1] : "all", a.size() > 2 ? std::atoi(a[2].c_str()) : 0); }
+        else if (a[0] == "jobphoto" && a.size() > 1) { CoronaDef d; if (CoronaFromKey(rest, d)) { d.key = rest; JpBegin(); Log("jobphoto %s %s: %d", JobPhotoId(d).c_str(), d.title.c_str(), (int)JpScene(d)); } }
         else if (a[0] == "corkey" && a.size() > 1) { CoronaDef d; if (CoronaFromKey(rest, d)) OpenCorona(d); else Log("corkey: no activity for %s", rest.c_str()); }   // corkey c,0,3 | r,0,Bus Race.xml | s,1 | d,0 | a,0 | h,0,0: its lobby (test)
         else if (a[0] == "wjob" && a.size() > 1) { WorldJobsList(); int i = std::atoi(a[1].c_str()); if (i >= 0 && i < (int)g_wjobs.size()) { Log("wjob %d of %d: %s, %s", i, (int)g_wjobs.size(), g_wjobs[i].type.c_str(), g_wjobs[i].name.c_str()); Teleport(g_wjobs[i].at.x, g_wjobs[i].at.y - 7.f, g_wjobs[i].at.z, 0.f); } }   // wjob n: in front of a job's corona (test)
+        else if (a[0] == "shard" && a.size() > 2) { auto dash = [](std::string t) { for (char &ch : t) if (ch == '_') ch = ' '; return t; }; Shard(dash(a[2]), a.size() > 3 ? dash(a[3]) : "", std::atoi(a[1].c_str()), 116); }   // shard <style 0-3> <title> <text> (_ for spaces; test)
+        else if (a[0] == "slow") g_slowMs = a.size() > 1 ? std::clamp(std::atoi(a[1].c_str()), 0, 200) : 0;   // slow <ms>: sleeps that long every frame (long tests on the hot BC-250); slow: off
         else if (a[0] == "corgo") { if (CoronaActive()) CoronaSelect(); }
         else if (a[0] == "corback") { if (CoronaActive()) CoronaBack(); }
         else if (a[0] == "corplay") { if (CoronaActive()) CoronaPlay(); }   // corplay: the lobby's Play (test)
@@ -5472,6 +5654,12 @@ static void CommandTick() {
         else if (a[0] == "doorlock" && a.size() > 5) HgDoorLock(a[1].c_str(), F(2), F(3), F(4), a[5] == "1");   // doorlock model x y z 0|1 (test)
         else if (a[0] == "doorturn" && a.size() > 5) HgDoorTurn(a[1].c_str(), F(2), F(3), F(4), F(5));         // doorturn model x y z heading (test)
         else if (a[0] == "walkto" && a.size() > 3) N(N_TASK_FOLLOW_NAV_MESH_TO_COORD, Me(), F(1), F(2), F(3), 1.f, 20000, 0.5f, 0, 0.f);   // walkto x y z: on foot (does a door let you through?)
+        else if (a[0] == "objs" && a.size() > 1) {   // objs r [x y z]: every object of the map around there (model hash, place, heading), in the log (test)
+            static int (*all)(int *, int) = reinterpret_cast<int (*)(int *, int)>(GetProcAddress(GetModuleHandleA("ScriptHookV.dll"), "?worldGetAllObjects@@YAHPEAHH@Z"));
+            static int list[4096]; int n = all ? all(list, 4096) : 0; Vec3 c = a.size() > 4 ? V3(F(2), F(3), F(4)) : Pos(Me());
+            Log("objs: %d in all", n);
+            for (int i = 0; i < n; ++i) { Vec3 o = Pos(list[i]); if (Dist(o, c) < F(1)) Log("obj %08x %.3f %.3f %.3f h %.1f", N<uint32_t>(N_GET_ENTITY_MODEL, list[i]), o.x, o.y, o.z, N<float>(N_GET_ENTITY_HEADING, list[i])); }
+        }
         else if (a[0] == "objfind" && a.size() > 5) {   // objfind model x y z r: the closest object of a model there (doors for the heists)
             uint32_t m = Joaat(a[1].c_str());
             int o = N<int>(N_GET_CLOSEST_OBJECT_OF_TYPE, F(2), F(3), F(4), F(5), m, 0, 0, 0);
@@ -5808,11 +5996,7 @@ static void CommandTick() {
         else if (a[0] == "svquit") { if (g_sv.phase == SVP_LOBBY) { if (LO().jobUpdate) LO().jobUpdate(COOP_CLOSED, 0, 0, 0, 0, ""); g_sv = SvRun(); } else if (g_sv.phase != SVP_NONE) { if (g_sv.host) SvHostEnd(); SvFinish(); } }
         else if (a[0] == "svstat") Log("survival: phase %d wave %d cleared %d kills %d enemies %d/%d alive %d", g_sv.phase, g_sv.wave, g_sv.cleared, g_sv.kills, g_sv.spawned, g_sv.total, (int)g_sv.peds.size());
         else if (a[0] == "lastdose") StartLastDose(std::max(0, std::min(4, std::atoi(rest.c_str()))));
-        else if (a[0] == "creator") CreatorStart(rest);                    // creator <track file.xml>
-        else if (a[0] == "crcp") { g_cr.cps.push_back(Pos(InAnyVehicle() ? MyVehicle() : Me())); CreatorMarks(); }
-        else if (a[0] == "crgrid") CreatorSetGrid();
-        else if (a[0] == "crsave") CreatorSave();
-        else if (a[0] == "crexit") CreatorStop();
+        else if (a[0] == "jc") JcCommand(a);
         else if (a[0] == "racecp") { if (g_race.phase == RP_RACING) { Vec3 c = RaceCp(g_race.cp); N(N_SET_ENTITY_COORDS, InAnyVehicle() ? MyVehicle() : Me(), c.x, c.y, c.z, 0, 0, 0, 0); } }   // jump to the next checkpoint (test)
         else if (a[0] == "racestat") {
             int count = 1, pos = MyRacePosition(&count);
@@ -6054,6 +6238,13 @@ static void CommandTick() {
         else if (a[0] == "baloff") BallisticOff(false);
         else if (a[0] == "spvcfg" && a.size() > 2) { for (int k = 0; k < SPV_COUNT; ++k) if (a[1] == SPV[k].key) g_cust[SpvKey(k)] = (int)F(2); Log("spvcfg %s %d", a[1].c_str(), (int)F(2)); }   // test layouts (undo with delspv)
         else if (a[0] == "spvin") { for (int k = 0; k < SPV_COUNT; ++k) if (rest == SPV[k].key) SpvEnter(k); }   // spvin <key>: walk into it as configured
+        else if (a[0] == "org" && a.size() > 1) OrgTest(a);   // org vip|mc|leave|state|solo 1|work <name>|chal <n>|menu <id>|hire (test)
+        else if (a[0] == "darnell") {   // darnell open | file <0-3> | preps <mask> | go <file> <mission 0-3> (test)
+            if (a.size() > 1 && a[1] == "open") BizOpenDarnell(-2);
+            else if (a.size() > 2 && a[1] == "file") { g_cust[DaKey("File")] = (int)F(2) + 1; g_cust[DaKey("Preps")] = 0; }
+            else if (a.size() > 2 && a[1] == "preps") g_cust[DaKey("Preps")] = (int)F(2);
+            else if (a.size() > 3 && a[1] == "go") DarnellMission((int)F(2), (int)F(3));
+        }
         else if (a[0] == "venture" && a.size() > 1) {   // venture salvage|bounty|sabotage: that business job from the first such property (test)
             int t = a[1] == "salvage" ? T_SALVAGE : a[1] == "bounty" ? T_BAIL : T_GARMENT, pi = -1;
             for (int i = 0; i < NPROPS && pi < 0; ++i) if (PROPS[i].type == t) pi = i;
@@ -6136,9 +6327,20 @@ static void CommandTick() {
         else if (a[0] == "goto") { int i = FindProp(rest); if (i >= 0) GoToProperty(i); }
         else if (a[0] == "garage") { int i = FindProp(rest); if (i >= 0) EnterGarage(i, 0); }
         else if (a[0] == "mpmap") ApplyOnlineMap(true);
+        else if (a[0] == "mapstate") {   // the story save's building states and every part that is not as Online wants it
+            std::string st; for (const MapState &m : MAP_STATES) if (uint64_t *g = GlobalPtr(BLD_STORY + m.id)) if ((int)*g) st += " " + std::to_string(m.id) + "=" + std::to_string((int)*g);
+            Log("mapstate: online %d, story save:%s", (int)g_mapOnline, st.c_str());
+            for (const MapWant &w : g_mapWant) if (PartOn(w.part.c_str()) != w.on) Log("mapstate: %s should be %s", w.part.c_str(), w.on ? "on" : "off");
+        }
         else if (a[0] == "time") N(N_SET_CLOCK_TIME, (int)F(1), 0, 0);
         else if (a[0] == "camh") N(N_SET_GAMEPLAY_CAM_RELATIVE_HEADING, F(1));
         else if (a[0] == "pitch") N(N_SET_GAMEPLAY_CAM_RELATIVE_PITCH, F(1), 1.0f);
+        else if (a[0] == "threads") {   // the scripts running now
+            std::string l; N(N_SCRIPT_THREAD_ITERATOR_RESET);
+            for (int i = 0, t; i < 200 && (t = N<int>(N_SCRIPT_THREAD_ITERATOR_GET_NEXT_THREAD_ID)); ++i) { const char *n = N<const char *>(N_GET_NAME_OF_SCRIPT_WITH_THIS_ID, t); l += std::string(n ? n : "?") + " "; }
+            Log("threads: %s", l.c_str());
+        }
+        else if (a[0] == "padlog") g_padLog = F(1) > 0;
         else if (a[0] == "heading") N(N_SET_ENTITY_HEADING, Me(), F(1));
         else if (a[0] == "car") { uint32_t m = Joaat(rest.c_str()); if (LoadModel(m)) { Vec3 p = Pos(Me()); int v = N<int>(N_CREATE_VEHICLE, m, p.x, p.y, p.z, N<float>(N_GET_ENTITY_HEADING, Me()), 0, 0, 0); N(N_SET_PED_INTO_VEHICLE, Me(), v, -1); } }
         else if (a[0] == "park") { int i = FindProp(rest); if (i >= 0 && InAnyVehicle()) EnterGarage(i, MyVehicle()); }
@@ -6148,6 +6350,16 @@ static void CommandTick() {
         else if (a[0] == "driveout") { int k = (int)F(1); if (g_garProp >= 0 && g_garCar[k]) { N(N_SET_PED_INTO_VEHICLE, Me(), g_garCar[k], -1); Wait(300); DriveOut(k); Wait(1500); Vec3 p = Pos(Me()); Log("drove out at %.1f %.1f %.1f, in vehicle %d: %s", p.x, p.y, p.z, InAnyVehicle() ? 1 : 0, InAnyVehicle() ? CaptureVehicle(MyVehicle()).c_str() : "-"); } }
         else if (a[0] == "inside") { const InteriorDef *d = FindInterior(rest.c_str()); if (d) { TeleportInside(*d); Vec3 p = Pos(Me()); int id = N<int>(N_GET_INTERIOR_AT_COORDS, p.x, p.y, p.z); Log("inside %s: at %.2f %.2f %.2f interior %d", d->id, p.x, p.y, p.z, id); } }
         else if (a[0] == "casino") { const InteriorDef *d = FindInterior("casino"); if (d) TeleportInside(*d); }
+        else if (a[0] == "fpscap") g_testFps = a.size() > 1 ? std::atoi(a[1].c_str()) : 0;
+        else if (a[0] == "boom") { Vec3 q = N<Vec3>(N_GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS, Me(), F(1), F(2), 0.f); N(N_ADD_EXPLOSION, q.x, q.y, q.z, a.size() > 3 ? (int)F(3) : 4, 1.f, 1, 0, 0.5f, 0); }   // boom <x> <y> [type]: in front of you
+        else if (a[0] == "wheel") { long long keep = g_wheelNext; g_wheelNext = 0; SpinWheel(); g_wheelNext = keep; }
+        else if (a[0] == "board") {   // a sample results board for 8 s
+            std::vector<JobBoardRow> rows(4); auto ps = PlayersHere();
+            rows[0].me = true; rows[0].cells = {"1st   You", "12", "3", "4.00", "$12,500"};
+            for (int i = 1; i < 4; ++i) rows[i].cells = {std::to_string(i + 1) + "th   " + (i <= (int)ps.size() ? ps[i - 1].second : "Player " + std::to_string(i + 1)), "7", "5", "1.40", "$6,250"};
+            for (int t0 = Now(); Now() - t0 < 8000;) { JobBoard("Deathmatch: Vespucci Beach", "10 minutes", JB_VERSUS, {{"POSITION", 0.f}, {"KILLS", 0.55f}, {"DEATHS", 0.67f}, {"K/D RATIO", 0.79f}, {"CASH", 0.91f}}, rows, 4); Wait(0); }
+        }
+        else if (a[0] == "casreel") g_ctCal = (int)F(1);
         else if (a[0] == "chips") { g_chips = (int)F(1); Save(); }
         else if (a[0] == "wheelreset") { g_wheelNext = 0; Save(); }
         else if (a[0] == "water") { float h = 0.f; int r = N<int>(N_GET_WATER_HEIGHT, F(1), F(2), F(3), &h); Log("water at %.1f %.1f: %d height %.2f", F(1), F(2), r, h); }
@@ -6313,6 +6525,12 @@ static void CommandTick() {
             }
         }
         else if (a[0] == "traffic") Log("traffic: %d swaps, %d models streamed, %d seen", g_tSwapped, (int)g_tActive.size(), (int)g_tSeen.size());
+        else if (a[0] == "blips") {   // blips [colour]: every icon on the map, with the script that made it
+            for (int sp = 0; sp < 1000; ++sp) for (int b = N<int>(N_GET_FIRST_BLIP_INFO_ID, sp); NB(N<int>(N_DOES_BLIP_EXIST, b)); b = N<int>(N_GET_NEXT_BLIP_INFO_ID, sp)) {
+                int c = N<int>(N_GET_BLIP_COLOUR, b), al = N<int>(N_GET_BLIP_ALPHA, b); Vec3 p = N<Vec3>(N_GET_BLIP_COORDS, b);
+                if (al && (a.size() < 2 || c == std::atoi(a[1].c_str()))) Log("blip %d sprite %d colour %d alpha %d at %.0f %.0f", b, sp, c, al, p.x, p.y);
+            }
+        }
         else if (a[0] == "realweb") { RealWebOpen(a.size() > 1 ? a[1] : "WWW_EYEFIND_INFO"); }
         else if (a[0] == "webclose") RWClose();
         else if (a[0] == "webin") { if (g_rw.open) { RWInput(16); RWCall("GET_CURRENT_SELECTION"); g_rw.selRv = N<int>(N_END_SCALEFORM_MOVIE_METHOD_RETURN_VALUE); } }
@@ -6399,7 +6617,6 @@ static void CommandTick() {
         else if (a[0] == "webscroll") { if (g_rw.open) g_rw.scroll = (float)F(1); }
         else if (a[0] == "webgo") { if (g_rw.open) RWGo(a[1]); }
         else if (a[0] == "internet") { OpenInternet(); if (a.size() > 2) WebGo((int)F(1), (int)F(2), a.size() > 3 ? (int)F(3) : -1); }
-        else if (a[0] == "mapcol" && a.size() > 2) { g_mapColours[(int)F(1)] = (int)F(2); BuildIslandMap(); }
         else if (a[0] == "where") { Vec3 p = Pos(Me()); Log("at %.2f %.2f %.2f heading %.1f ground %.2f interior %d", p.x, p.y, p.z, N<float>(N_GET_ENTITY_HEADING, Me()), GroundAt(p.x, p.y, p.z + 3.f, -999.f), N<int>(N_GET_INTERIOR_FROM_ENTITY, Me())); }
         else if (a[0] == "rmipl") { N(N_REMOVE_IPL, rest.c_str()); Wait(500); Log("ipl %s active=%d", rest.c_str(), N<int>(N_IS_IPL_ACTIVE, rest.c_str())); }
         else if (a[0] == "ipl") { N(N_REQUEST_IPL, rest.c_str()); Wait(500); Log("ipl %s active=%d", rest.c_str(), N<int>(N_IS_IPL_ACTIVE, rest.c_str())); }
@@ -6430,7 +6647,8 @@ static void CommandTick() {
 
 // ---------------------------------------------------------------- Main loop
 static int g_backSince = -1;
-static void OnKey(DWORD key, WORD, BYTE, BOOL, BOOL, BOOL wasDownBefore, BOOL isUpNow) {
+static void OnKey(DWORD key, WORD, BYTE scan, BOOL ext, BOOL alt, BOOL wasDownBefore, BOOL isUpNow) {
+    if (ComputerKey(key, scan, ext, alt, isUpNow)) return;      // typing on a computer (Computer.inc)
     if (isUpNow || wasDownBefore) return;
     if (key == 'M') g_wantMenu = true;
 }
@@ -6525,7 +6743,6 @@ static void ScriptMain() {
     BuildCatalog();
     WebApplyOnlinePrices();
     TrafficInit();
-    BuildIslandMap();
     MhcInit();
     N(N_REQUEST_IPL, "islaneon");
     Log("island map DLC: %s (islaneon_villa %s, islaneon_ter_3_3_land %s)", NB(N<int>(N_IS_MODEL_IN_CDIMAGE, Joaat("islaneon_villa"))) ? "LOADED" : "NOT LOADED",
@@ -6540,10 +6757,13 @@ static void ScriptMain() {
     for (;;) {
         if (mpMapAt && Now() > mpMapAt && !NB(N<int>(N_GET_IS_LOADING_SCREEN_ACTIVE))) { mpMapAt = 0; ApplyOnlineMap(false); }
         ProfileTick();
+        OnlineMapTick(mpMapAt == 0);
         if (!g_profileYou) TrackCharacter();
         JobSessionTick();
         LivingWorld();
         if (YouActive()) N(N_DISABLE_CONTROL_ACTION, 0, 244, 1);   // INPUT_INTERACTION_MENU: story mode's own menu (Quick GPS / Director Mode) stays shut
+        EngineOnlineTick(); StoryScriptsTick();
+        VehBlipsTick();
         PlayerInfoTick();
         PassiveTick();
         if (Freemode()) DoorsTick();
@@ -6552,7 +6772,7 @@ static void ScriptMain() {
             for (int g : {0, 2}) for (int k : {199, 200}) N(N_DISABLE_CONTROL_ACTION, g, k, 1);
             if (NB(N<int>(N_IS_PAUSE_MENU_ACTIVE))) { N(N_SET_FRONTEND_ACTIVE, 0); Log("pause menu closed after Esc"); }
         }
-        CoronaTick();
+        CoronaTick(); JobPhotoTick(); SpinnerTick(); if (g_slowMs > 0) Sleep(g_slowMs);
         NextJobTick();
         WorldJobsTick();
         PauseOnlineTick();
@@ -6560,7 +6780,7 @@ static void ScriptMain() {
         if (CoronaActive() || NjActive()) { g_wantMenu = false; g_backSince = 0x3fffffff; if (g_menuOpen) CloseMenu(); }   // the lobby has the screen
         // Controller: hold Back/Select like Online's interaction menu
         bool pad = !NB(N<int>(N_IS_USING_KEYBOARD_AND_MOUSE, 2));
-        if (pad && !CoronaActive() && NB(N<int>(N_IS_CONTROL_PRESSED, 0, 0))) {
+        if (pad && !CoronaActive() && !CtlPaused() && !g_rw.open && !g_webOpen && NB(N<int>(N_IS_CONTROL_PRESSED, 0, 0))) {
             if (g_backSince < 0) g_backSince = Now();
             else if (Now() - g_backSince > 500 && !g_menuOpen) { g_menuOpen = true; g_stack.clear(); Open(M_MAIN); g_backSince = 0x3fffffff; }
         } else g_backSince = -1;
@@ -6568,6 +6788,7 @@ static void ScriptMain() {
             g_wantMenu = false;
             if (g_menuOpen) CloseMenu(); else { g_menuOpen = true; g_stack.clear(); Open(M_MAIN); }
         }
+        PadLogTick();
         MenuTick();
         RankTick();
         if (!g_menuOpen) DrawRank(false);
@@ -6586,24 +6807,29 @@ static void ScriptMain() {
         bool fm = Freemode();
         if (fm) ArenaWarWorldTick();
         if (fm || g_inside >= 0) PropertiesTick();   // inside a property (a heist from the planning board) it still runs
-        BuzzTick();
+        BuzzTick(); IpTick(); OrgTick(); OrgPhoneTick();
         if (fm && MapPack()) { DcDoorTick(); PlazaTick(); GardensTick(); GardensValetTick(); }
         NaptHideTick();
         NightModelsTick();
         BusinessTick();
         if (fm) { IslandLifeTick(); GarageTick(); }
+        HarbourTick();
         PersonalSyncTick();
         CommandTick();
         CayoTick();
-        if (fm) { CasinoTick(); IslandMapTick(); }
+        if (fm) CasinoTick();
         PhoneTick();
-        if (fm) { SpecialVehiclesTick(); ShopsTick(); ModShopTick(); }
+        { static int tags = 1; int on = !(g_rw.open || g_webOpen || g_app.kind); if (on != tags && LO().setNameTags) { tags = on; LO().setNameTags(on); } }
+        if (fm) { SpecialVehiclesTick(); ShopsTick(); BoutiqueTick(); ModShopTick(); }
         InternetTick();
         SfDebugTick(); FeDebugTick();
         BizAppTick();
         TrafficTick();
-        if (fm) { KnowayTick(); Events(); SellCars(); }
+        if (fm) { KnowayTick(); Events(); }
+        if (fm || GaBusy()) ActivitiesTick();   // last: its prompts give way to everybody else's
+        ComputerTick();
         Progress();
+        ControlsTick();
         Wait(0);
     }
 }

@@ -1,6 +1,7 @@
 // GTA Local Online — client plugin (ScriptHookV .asi) for GTA V Legacy, runs under Proton on the BC-250.
 // Phase 1: the custom freemode "YOU" character with local persistence.
 // Files: <GTA folder>\LocalOnline\ (client.toml, LocalOnline.log, LocalOnline.cmd, cache\, backups\).
+#include <ctime>
 #include <windows.h>
 #include <cstring>
 #include <string>
@@ -11,7 +12,9 @@
 #include "engine/shv.h"
 #include "game/combat.h"
 #include "game/jobs.h"
+#include "game/hud.h"
 #include "game/remote.h"
+#include "game/creations.h"
 #include "game/devcmd.h"
 #include "game/economy.h"
 #include "game/net_client.h"
@@ -19,6 +22,7 @@
 #include "game/world_sync.h"
 #include "ui/startup.h"
 #include "game/camera_client.h"
+#include "game/link.h"
 #include "game/population.h"
 
 #define LOCALONLINE_VERSION "0.4.0"
@@ -35,6 +39,21 @@ static int ParseKey(const std::string &s, int def) {
     return def;
 }
 
+// play.txt, written by the launcher right before it starts the game: used once, and only while it is fresh
+static bool TakePlay() {
+    FILE *f = std::fopen((g_dir + "play.txt").c_str(), "rb");
+    if (!f) return false;
+    char b[256];
+    size_t n = std::fread(b, 1, sizeof b - 1, f);
+    std::fclose(f);
+    b[n] = 0;
+    std::remove((g_dir + "play.txt").c_str());
+    const char *at = std::strstr(b, "at=");
+    long long age = at ? (long long)std::time(nullptr) - std::atoll(at + 3) : 1000000;
+    bool go = std::strstr(b, "enter=1") && age > -120 && age < 15 * 60;
+    LOGI("client", "-", "play.txt from the launcher: %s (%lld s ago)", go ? "straight in" : "too old", age);
+    return go;
+}
 static void ScriptMain() {
     logx::Open(g_dir + "LocalOnline.log");
     toml::Doc cfg;
@@ -52,6 +71,23 @@ static void ScriptMain() {
     g_cfg.server.host = cfg.Str("server.address", "127.0.0.1");
     g_cfg.server.port = (int)cfg.Int("server.port", 4499);
     g_cfg.server.playerName = cfg.Str("player.name", "Player");
+    const sync::Settings home = g_cfg.server;   // the server of client.toml
+    link::Init(g_dir);
+    if (std::string inv = cfg.Str("server.invite", ""), e; !inv.empty() && !link::HasInvite() && !link::TakeInvite(inv, e)) LOGW("config", "-", "server.invite: %s", e.c_str());
+    // the launcher's part: the character's own folder for the server it chose, and "go straight in"
+    std::string cache = cfg.Str("server.cache", "");
+    for (char ch : cache) if (!isalnum((unsigned char)ch) && ch != '-' && ch != '_') { cache.clear(); break; }
+    if (cache.size() > 80) cache.clear();
+    const std::string chosen = link::Use() ? link::ServerId() : "";
+    const bool straight = TakePlay();
+    // Every server has its own character: a friend's keeps its token and cache apart from the home one's
+    auto pick = [&] {
+        g_cfg.server = home;
+        g_cfg.server.invite = link::Use();
+        const bool same = !cache.empty() && (link::Use() ? link::ServerId() : "") == chosen;
+        g_cfg.cacheDir = g_dir + (same ? cache : link::Use() ? "cache-" + link::ServerId() : std::string("cache")) + "\\";
+    };
+    pick();
     g_cfg.backupDir = g_dir + "backups\\";
     devcmd::Init(g_dir + "LocalOnline.cmd", cfg.Bool("debug.remote_commands", false));
     gta::SetWaitHook([] {
@@ -77,11 +113,34 @@ static void ScriptMain() {
     if (cfg.Bool("client.startup_menu", true)) {
         startup::Info info;
         info.characterName = session::CharacterName();
-        info.serverText = "Server " + cfg.Str("server.address", "?") + ":" + std::to_string(cfg.Int("server.port", 4499)) +
-                          "  -  profile saved on the server";
+        info.character = session::SavedCharacter();
+        auto fill = [&](startup::Info &i) {
+            i.characterName = session::CharacterName();
+            i.character = session::SavedCharacter();
+            i.server = link::Use() ? "Invite" : "Home network";
+            if (link::Use()) link::Start(home.playerName);   // it opens its way while the player looks at the menu
+        };
+        auto change = [&, fill](startup::Info &i) { pick(); session::UseServer(g_cfg.server, g_cfg.cacheDir); fill(i); };
+        fill(info);
+        info.straight = straight;
+        info.ready = [] { return !link::Use() || link::Get().phase != 1; };
+        info.portrait = [] { return g_cfg.cacheDir + "portrait.bmp"; };
+        info.serverText = [&home] { return link::Use() ? link::Line() : "Server " + home.host + ":" + std::to_string(home.port); };
+        info.switchServer = [change](startup::Info &i) -> std::string {
+            if (!link::HasInvite()) return "You have no invite yet: copy a friend's code and select Paste Invite Code.";
+            link::SetUse(!link::Use());
+            change(i);
+            return link::Use() ? "The friend's server. Your character there is another one." : "The server of your home network.";
+        };
+        info.pasteInvite = [change](startup::Info &i) -> std::string {
+            std::string e;
+            if (!link::PasteInvite(e)) return e;
+            change(i);
+            return "Invite saved. Select Play GTA Online to join.";
+        };
         if (startup::Run(info) == startup::Choice::LocalOnline) session::EnterYou();
     }
-    gta::Notify("~b~GTA Local Online " LOCALONLINE_VERSION "~s~  ~y~" + cfg.Str("client.menu_key", "F10") + "~s~ menu.");
+    if (!session::InYou()) gta::Notify("~b~GTA Local Online " LOCALONLINE_VERSION "~s~  ~y~" + cfg.Str("client.menu_key", "F10") + "~s~ menu.");
 
     for (;;) {
         session::Tick();
@@ -131,7 +190,7 @@ extern "C" __declspec(dllexport) void LocalOnline_RaceProgress(int checkpoints, 
     jobs::RaceProgress((uint16_t)(checkpoints < 0 ? 0 : checkpoints), finishMs == -1 ? proto::kJobWatching : finishMs > 0 ? (uint32_t)finishMs : 0);
 }
 extern "C" __declspec(dllexport) int LocalOnline_GetRaceStandings(char *buf, int cap) { return CopyOut(jobs::StandingsText(), buf, cap); }
-extern "C" __declspec(dllexport) int LocalOnline_ApiVersion() { return 18; }
+extern "C" __declspec(dllexport) int LocalOnline_ApiVersion() { return 20; }
 // API v17: Gori's spawn location: a freemode death respawns YOU there, not at a hospital (x = y = 0: none). inside = 1:
 // the caller takes the player into that home right after (the screen stays black until it fades in, 12 s at most).
 extern "C" __declspec(dllexport) int LocalOnline_LastRespawnKind() { return session::LastRespawnKind(); }   // v17: 0 hospital, 1 job, 2 spawn location
@@ -161,6 +220,15 @@ extern "C" __declspec(dllexport) int LocalOnline_GetPlayers(char *buf, int cap) 
 extern "C" __declspec(dllexport) unsigned LocalOnline_GetSession() { return remote::MySession(); }
 extern "C" __declspec(dllexport) int LocalOnline_GetPlayerName(char *buf, int cap) { return CopyOut(session::DisplayName(), buf, cap); }
 extern "C" __declspec(dllexport) void LocalOnline_HighlightPlayer(unsigned netId, int ms) { remote::Highlight((uint16_t)netId, ms); }
+// API v20: organisations: the HUD colour of a player's (0 none; +0x1000 off the map), 0 = yourself
+extern "C" __declspec(dllexport) void LocalOnline_SetNameTags(int on) { remote::SetNameTags(on != 0); }
+extern "C" __declspec(dllexport) void LocalOnline_SetPlayerOrg(unsigned netId, int hud, int tag, const char *name) { remote::SetOrg((uint16_t)netId, hud, tag, name); }
+// API v20: the Creator's jobs (creations.h): publish one of yours, delete it, the list, the last answer ("ok|id|reason")
+extern "C" __declspec(dllexport) bool LocalOnline_PublishCreation(const char *id, const char *kind, const char *title, const char *data) { return id && kind && title && data && creations::Publish(id, kind, title, data); }
+extern "C" __declspec(dllexport) bool LocalOnline_DeleteCreation(const char *id) { return id && creations::Delete(id); }
+extern "C" __declspec(dllexport) int LocalOnline_GetCreations(char *buf, int cap) { return CopyOut(creations::ListText(), buf, cap); }
+extern "C" __declspec(dllexport) int LocalOnline_CreationResult(char *buf, int cap) { return CopyOut(creations::TakeResult(), buf, cap); }
+extern "C" __declspec(dllexport) void LocalOnline_ShareEntity(int entity, bool on) { population::Share(entity, on); }   // API v21: Isla Neón's traffic and people
 // API v18: "Leave GTA Online" from the pause menu: saves and goes back to the story character
 extern "C" __declspec(dllexport) void LocalOnline_ExitToStory() { devcmd::PushFront("exit"); }
 extern "C" __declspec(dllexport) bool LocalOnline_IsYouActive() { return session::InYou(); }
@@ -174,6 +242,14 @@ extern "C" __declspec(dllexport) bool LocalOnline_SetData(const char *key, const
 extern "C" __declspec(dllexport) bool LocalOnline_ChangeAccount(int account, long long delta, const char *reason) { return session::ChangeAccount(account, delta, reason); }
 // API v8: the outfit worn now becomes the character's (Gori's apartment wardrobe)
 extern "C" __declspec(dllexport) bool LocalOnline_AdoptOutfit() { return session::AdoptOutfit(); }
+extern "C" __declspec(dllexport) int LocalOnline_InfoState() { return hud::InfoState(); }   // Gori shows the rank bar with the player list
+// API v19: barbers, tattoo parlours and clothes stores (session.h: GetLook / SetLook)
+extern "C" __declspec(dllexport) int LocalOnline_GetLook(char *buf, int cap) {
+    std::string t = session::GetLook();
+    if (buf && cap > 0) { std::strncpy(buf, t.c_str(), cap - 1); buf[cap - 1] = 0; }
+    return (int)t.size();
+}
+extern "C" __declspec(dllexport) bool LocalOnline_SetLook(const char *text, bool save) { return session::SetLook(text, save); }
 extern "C" __declspec(dllexport) void LocalOnline_RequestLedger() { if (session::InYou()) economy::RequestLedger(); }
 extern "C" __declspec(dllexport) int LocalOnline_LedgerRevision() { return economy::LedgerRevision(); }
 extern "C" __declspec(dllexport) int LocalOnline_GetLedger(char *buf, int cap) {

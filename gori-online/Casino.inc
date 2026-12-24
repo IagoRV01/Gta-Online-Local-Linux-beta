@@ -4,7 +4,7 @@
 
 static const Vec3 CAS_DOOR = {926.9f, 0, 44.6f, 0, 81.1f, 0};          // walk-in marker next to the main doors
 static const Vec3 CAS_CENTER = {1120.f, 0, 240.f, 0, -50.f, 0};
-static const Vec3 CAS_CASHIER = {1111.9f, 0, 211.7f, 0, -49.4f, 0};
+static const Vec3 CAS_CASHIER = {1115.5f, 0, 219.95f, 0, -49.4f, 0};   // in front of the cage
 static const Vec3 CAS_WHEEL = {1111.052f, 0, 229.8492f, 0, -49.133f, 0};
 static const Vec3 CAS_WHEELSPOT = {1111.05f, 0, 228.75f, 0, -49.6f, 0};
 static const Vec3 CAS_PODIUM = {1100.f, 0, 220.f, 0, -49.75f, 0};
@@ -25,7 +25,15 @@ static int g_casWheel = 0, g_casCar = 0, g_casBlip = 0, g_casTable = -1, g_casBe
 static std::vector<int> g_casPeds;
 static bool g_casSpawned = false;
 static int g_casSlot = 0;            // slot machine object being played
+static const char *g_casSlotModel = "";
+static void CasinoSitAt(int table);              // CasinoTables.inc: the games themselves
+static void CasinoSlotAt(int obj, const char *model);
+static bool CasinoTableTick();
+static void CasinoTrack();
+static int CtTableObj(int i);
+static bool g_quiet = false;         // the table says how it went
 
+static std::string CommaNum(long long v) { std::string t = Money(v); t.erase(std::remove(t.begin(), t.end(), '$'), t.end()); return t; }
 static int Chips() { return g_chips; }
 static bool PayChips(int n) {
     if (g_chips < n) { Notify("~r~Not enough chips.~s~ Buy more at the cashier."); Sound("ERROR", "HUD_FRONTEND_DEFAULT_SOUNDSET"); return false; }
@@ -65,6 +73,33 @@ static Vec3 TableOffset(const CasTable &t, float lx, float ly) {
     float r = t.h * 3.14159265f / 180.f, c = std::cos(r), s = std::sin(r);
     return V3(t.x + lx * c - ly * s, t.y + lx * s + ly * c, t.z);
 }
+// the dealers and a few guests (bar, slots, Inside Track): called again every 2 s, for whoever was made before the floor was
+// there and fell through it (2026-12-22: tables without a dealer), or was taken away by the game
+static void CasinoStaff() {
+    auto gone = [](int p, float z) { return !Exists(p) || Dead(p) || Pos(p).z < z - 2.f; };
+    static const uint32_t dealers[2] = {Joaat("s_f_y_casino_01"), Joaat("s_m_y_casino_01")};
+    for (int i = 0; i < NCASTABLES; ++i) {
+        const CasTable &t = CAS_TABLES[i];
+        if (!gone(g_casDealer[i], t.z)) continue;
+        if (Exists(g_casDealer[i])) DeleteEntity(g_casDealer[i]);
+        Vec3 d = TableOffset(t, 0.f, 0.95f);
+        g_casDealer[i] = SpawnStaff(dealers[i % 2], d.x, d.y, d.z, t.h + 180.f, "WORLD_HUMAN_STAND_IMPATIENT_UPRIGHT");
+    }
+    static const float guests[][4] = {{1116.0f, 236.0f, -49.8f, 120.f}, {1123.0f, 232.0f, -49.8f, 300.f}, {1105.0f, 232.5f, -49.8f, 90.f},
+                                      {1131.0f, 250.0f, -51.0f, 200.f}, {1138.0f, 241.0f, -51.0f, 30.f}, {1092.0f, 258.0f, -51.2f, 45.f}};
+    static const char *gm[] = {"a_f_y_bevhills_01", "a_m_y_bevhills_01", "a_f_m_bevhills_02", "a_m_m_bevhills_02", "a_f_y_vinewood_02", "a_m_y_vinewood_03"};
+    static const char *gs[] = {"WORLD_HUMAN_STAND_MOBILE", "WORLD_HUMAN_DRINKING", "WORLD_HUMAN_HANG_OUT_STREET", "WORLD_HUMAN_STAND_IMPATIENT", "WORLD_HUMAN_DRINKING", "WORLD_HUMAN_SMOKING"};
+    g_casPeds.resize(7, 0);
+    if (gone(g_casPeds[6], -50.f)) {   // the cashier in her cage
+        if (Exists(g_casPeds[6])) DeleteEntity(g_casPeds[6]);
+        g_casPeds[6] = SpawnStaff(Joaat("u_f_m_casinocash_01"), 1117.6f, 219.95f, -49.4f, 90.f, "WORLD_HUMAN_STAND_IMPATIENT_UPRIGHT");
+    }
+    for (int i = 0; i < 6; ++i) {
+        if (!gone(g_casPeds[i], guests[i][2])) continue;
+        if (Exists(g_casPeds[i])) DeleteEntity(g_casPeds[i]);
+        g_casPeds[i] = SpawnStaff(Joaat(gm[i]), guests[i][0], guests[i][1], guests[i][2], guests[i][3], gs[i]);
+    }
+}
 static void CasinoSpawn() {
     g_casSpawned = true;
     uint32_t wheel = Joaat("vw_prop_vw_luckywheel_02a");
@@ -83,7 +118,6 @@ static void CasinoSpawn() {
         N(N_SET_VEHICLE_DIRT_LEVEL, g_casCar, 0.f);
     }
     uint32_t rou = Joaat("vw_prop_casino_roulette_01"), rouHi = Joaat("vw_prop_casino_roulette_01b");
-    uint32_t dealers[2] = {Joaat("s_f_y_casino_01"), Joaat("s_m_y_casino_01")};
     for (int i = 0; i < NCASTABLES; ++i) {
         const CasTable &t = CAS_TABLES[i];
         if (t.game == 0) {
@@ -94,15 +128,9 @@ static void CasinoSpawn() {
                 N(N_FREEZE_ENTITY_POSITION, g_casObj[i], 1);
             }
         }
-        Vec3 d = TableOffset(t, 0.f, 0.95f);
-        g_casDealer[i] = SpawnStaff(dealers[i % 2], d.x, d.y, d.z, t.h + 180.f, "WORLD_HUMAN_STAND_IMPATIENT_UPRIGHT");
+        else CtTableObj(i);
     }
-    // a few guests: bar, slots, Inside Track
-    static const float guests[][4] = {{1116.0f, 236.0f, -49.8f, 120.f}, {1123.0f, 232.0f, -49.8f, 300.f}, {1105.0f, 232.5f, -49.8f, 90.f},
-                                      {1131.0f, 250.0f, -51.0f, 200.f}, {1138.0f, 241.0f, -51.0f, 30.f}, {1092.0f, 258.0f, -51.2f, 45.f}};
-    static const char *gm[] = {"a_f_y_bevhills_01", "a_m_y_bevhills_01", "a_f_m_bevhills_02", "a_m_m_bevhills_02", "a_f_y_vinewood_02", "a_m_y_vinewood_03"};
-    static const char *gs[] = {"WORLD_HUMAN_STAND_MOBILE", "WORLD_HUMAN_DRINKING", "WORLD_HUMAN_HANG_OUT_STREET", "WORLD_HUMAN_STAND_IMPATIENT", "WORLD_HUMAN_DRINKING", "WORLD_HUMAN_SMOKING"};
-    for (int i = 0; i < 6; ++i) { int p = SpawnStaff(Joaat(gm[i]), guests[i][0], guests[i][1], guests[i][2], guests[i][3], gs[i]); if (p) g_casPeds.push_back(p); }
+    CasinoStaff();
     Log("casino: spawned wheel %d, podium %s %d, %d tables", g_casWheel, PodiumModel().c_str(), g_casCar, NCASTABLES);
 }
 static void CasinoDespawn() {
@@ -122,6 +150,18 @@ static const WheelPrize WHEEL[20] = {
     {1, 20000, "20,000 chips"}, {4, 0, "Mystery prize"}, {0, 15000, "$15,000"}, {2, 10000, "10,000 RP"}, {0, 40000, "$40,000"},
     {1, 25000, "25,000 chips"}, {0, 15000, "$15,000"}, {2, 15000, "15,000 RP"}, {3, 0, "the Podium Vehicle"}, {0, 50000, "$50,000"},
 };
+static bool LoadAnimDict(const char *d);
+static void ActCam(Vec3 c, Vec3 t, float fov);
+static void ActCamEnd();
+static bool IsFemale();
+static void WheelPose(const char *clip, bool loop, bool wait) {   // the player's own animations at the wheel
+    const char *d = IsFemale() ? "anim_casino_a@amb@casino@games@lucky7wheel@female" : "anim_casino_a@amb@casino@games@lucky7wheel@male";
+    if (!LoadAnimDict(d)) return;
+    N(N_TASK_PLAY_ANIM, Me(), d, clip, 8.f, -8.f, -1, loop ? 1 : 2, 0.f, 0, 0, 0);
+    if (!wait) return;
+    int ms = (int)(N<float>(N_GET_ANIM_DURATION, d, clip) * 1000.f), t0 = Now();
+    while (Now() - t0 < std::max(300, std::min(6000, ms - 120))) { N(N_DISABLE_ALL_CONTROL_ACTIONS, 0); Wait(0); }
+}
 static void SpinWheel() {
     long long now = EpochNow();
     if (now < g_wheelNext) {
@@ -133,7 +173,14 @@ static void SpinWheel() {
     if (WHEEL[seg].kind == 3 && Rand(3) != 0) seg = (seg + 1) % 20;     // the car is a bit rarer, like in Online
     g_wheelNext = now + 48 * 60;                                           // one in-game day
     Save();
-    N(N_FREEZE_ENTITY_POSITION, Me(), 1);
+    N(N_SET_CURRENT_PED_WEAPON, Me(), Joaat("WEAPON_UNARMED"), 1);
+    N(N_TASK_GO_STRAIGHT_TO_COORD, Me(), CAS_WHEEL.x - 1.5f, CAS_WHEEL.y - 0.97f, CAS_WHEEL.z - 0.5f, 1.f, 3000, 312.2f, 0.f);
+    for (int t0 = Now(); Now() - t0 < 3000 && N<int>(N_GET_SCRIPT_TASK_STATUS, Me(), Joaat("SCRIPT_TASK_GO_STRAIGHT_TO_COORD")) != 7;) { N(N_DISABLE_ALL_CONTROL_ACTIONS, 0); Wait(0); }
+    ActCam(V3(CAS_WHEEL.x + 0.7f, CAS_WHEEL.y - 3.6f, CAS_WHEEL.z + 1.2f), V3(CAS_WHEEL.x, CAS_WHEEL.y, CAS_WHEEL.z + 0.6f), 50.f);
+    WheelPose("enter_right_to_baseidle", false, true);
+    WheelPose("enter_to_armraisedidle", false, true);
+    WheelPose("armraisedidle_to_spinningidle_high", false, false);
+    int pull = Now(); while (Now() - pull < 650) Wait(0);
     Sound("Spin_Start", "dlc_vw_casino_lucky_wheel_sounds");
     float target = 360.f * 5 + seg * 18.f, start = 0.f;
     int t0 = Now(), dur = 8000;
@@ -142,11 +189,13 @@ static void SpinWheel() {
         if (k >= 1.f) break;
         float e = 1.f - (1.f - k) * (1.f - k) * (1.f - k);                // ease out
         if (Exists(g_casWheel)) N(N_SET_ENTITY_ROTATION, g_casWheel, 0.f, -(start + (target - start) * e), 0.f, 2, 1);
+        if (Now() - pull > 2300 && pull) { WheelPose("spinningidle_high", true, false); pull = 0; }
+        N(N_DISABLE_ALL_CONTROL_ACTIONS, 0); N(N_HIDE_HUD_AND_RADAR_THIS_FRAME);
         DrawShard();
         Wait(0);
     }
     if (Exists(g_casWheel)) N(N_SET_ENTITY_ROTATION, g_casWheel, 0.f, -target, 0.f, 2, 1);
-    N(N_FREEZE_ENTITY_POSITION, Me(), 0);
+    WheelPose(WHEEL[seg].kind == 3 ? "win_huge" : WHEEL[seg].kind == 4 ? "win_big" : "win", false, false);
     WheelPrize p = WHEEL[seg];
     if (p.kind == 4) { static const WheelPrize myst[] = {{0, 100000, "$100,000"}, {1, 50000, "50,000 chips"}, {2, 25000, "25,000 RP"}}; p = myst[Rand(3)]; }
     Sound("Win", "dlc_vw_casino_lucky_wheel_sounds");
@@ -155,6 +204,9 @@ static void SpinWheel() {
     else if (p.kind == 1) WinChips(p.amount);
     else if (p.kind == 2) GiveRP(p.amount, "Lucky Wheel");
     else if (p.kind == 3) GiveVehicle(PodiumModel(), "podium vehicle");
+    for (int t0 = Now(); Now() - t0 < 4500;) { N(N_DISABLE_ALL_CONTROL_ACTIONS, 0); DrawShard(); Wait(0); }
+    ActCamEnd();
+    N(N_CLEAR_PED_TASKS, Me());
     Save();
 }
 
@@ -194,8 +246,8 @@ static void BJFinish() {
     else res = "Dealer wins";
     WinChips(win);
     g_bj.last = res + " | You " + HandName(g_bj.me) + " (" + std::to_string(p) + ")  Dealer " + HandName(g_bj.dealer) + " (" + std::to_string(d) + ")";
-    Notify("~b~Blackjack~s~: " + res + (win > g_bj.bet ? " ~g~+" + std::to_string(win - g_bj.bet) + " chips" : ""));
-    Sound(win > g_bj.bet ? "WIN" : "LOSER", "HUD_AWARDS");
+    if (!g_quiet) Notify("~b~Blackjack~s~: " + res + (win > g_bj.bet ? " ~g~+" + std::to_string(win - g_bj.bet) + " chips" : ""));
+    if (!g_quiet) Sound(win > g_bj.bet ? "WIN" : "LOSER", "HUD_AWARDS");
     g_bj.active = false;
     Save();
 }
@@ -247,7 +299,7 @@ static void TCPResolve(bool play) {
     }
     WinChips(win);
     g_tcp.last = res + " | You " + HandName(g_tcp.me) + " (" + PokerName(ps) + ")  Dealer " + HandName(g_tcp.dealer) + " (" + PokerName(ds) + ")";
-    Notify("~b~Three Card Poker~s~: " + g_tcp.last);
+    if (!g_quiet) Notify("~b~Three Card Poker~s~: " + g_tcp.last);
     g_tcp.active = false;
     Save();
 }
@@ -255,176 +307,24 @@ static void TCPResolve(bool play) {
 // ---- roulette (American: 0, 00 and 1-36)
 static const int RED[] = {1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36};
 static bool IsRed(int n) { for (int r : RED) if (r == n) return true; return false; }
-static std::string g_rouLast;
-static void RouletteSpin(int kind, int number) {    // kind: 0 straight, 1 red, 2 black, 3 odd, 4 even, 5 low, 6 high, 7-9 dozens, 10-12 columns
-    if (!PayChips(g_casBet)) return;
-    Sound("DLC_VW_RULES", "dlc_vw_table_games_frontend_sounds");
-    int t0 = Now();
-    while (Now() - t0 < 4500) {
-        Text("No more bets...", 0.5f, 0.82f, 0.6f, 4, 255, 255, 255, 255, 0, 1.0f, true);
-        Wait(0);
-    }
-    int n = Rand(38) - 1;                // -1 = 00
-    bool win = false; int mult = 0;
-    if (n > 0) {
-        switch (kind) {
-        case 1: win = IsRed(n); mult = 2; break;
-        case 2: win = !IsRed(n); mult = 2; break;
-        case 3: win = n % 2 == 1; mult = 2; break;
-        case 4: win = n % 2 == 0; mult = 2; break;
-        case 5: win = n <= 18; mult = 2; break;
-        case 6: win = n >= 19; mult = 2; break;
-        case 7: case 8: case 9: win = (n - 1) / 12 == kind - 7; mult = 3; break;
-        case 10: case 11: case 12: win = (n - 1) % 3 == kind - 10; mult = 3; break;
-        }
-    }
-    if (kind == 0) { win = n == number; mult = 36; }
-    std::string ns = n == -1 ? "00" : std::to_string(n);
-    std::string col = n <= 0 ? "~g~green" : IsRed(n) ? "~r~red" : "black";
-    g_rouLast = "Last: " + ns + " (" + col + "~s~)";
-    if (win) { WinChips(g_casBet * mult); Notify("~b~Roulette~s~: " + ns + " " + col + "~s~ - you win ~g~" + std::to_string(g_casBet * mult) + " chips"); Sound("WIN", "HUD_AWARDS"); }
-    else Notify("~b~Roulette~s~: " + ns + " " + col + "~s~ - no luck this time.");
-    Save();
-}
 
-// ---- slots: three reels, weighted symbols, two or three cherries pay
-static const char *SYM[] = {"Cherry", "Plum", "Melon", "Bell", "Seven", "Diamond"};
-static const int SYMW[] = {6, 5, 4, 3, 2, 1}, SYMPAY[] = {5, 8, 10, 15, 25, 50};
-static int Reel() { int r = Rand(21); for (int i = 0; i < 6; ++i) { if (r < SYMW[i]) return i; r -= SYMW[i]; } return 0; }
-static std::string g_slotLast;
-static void SlotSpin(int bet) {
-    if (!PayChips(bet)) return;
-    Sound("SPIN", "dlc_vw_casino_slot_machine_ak_player_sounds");
-    int a = Reel(), b = Reel(), c = Reel(), t0 = Now();
-    while (Now() - t0 < 2500) {
-        int k = (Now() - t0) / 120;
-        std::string s = std::string(SYM[(Now() - t0) < 900 ? k % 6 : a]) + "  |  " + SYM[(Now() - t0) < 1600 ? (k + 2) % 6 : b] + "  |  " + SYM[(k + 4) % 6];
-        Text(s, 0.5f, 0.80f, 0.7f, 4, 255, 230, 120, 255, 0, 1.0f, true);
-        Wait(0);
-    }
-    int cherries = (a == 0) + (b == 0) + (c == 0), win = 0;
-    if (a == b && b == c) win = bet * SYMPAY[a];
-    else if (cherries == 2) win = bet * 3;
-    g_slotLast = std::string(SYM[a]) + " | " + SYM[b] + " | " + SYM[c];
-    WinChips(win);
-    if (win) { Notify("~b~Slots~s~: " + g_slotLast + " - ~g~" + std::to_string(win) + " chips"); Sound("WIN", "HUD_AWARDS"); }
-    else Notify("~b~Slots~s~: " + g_slotLast);
-    Save();
-}
-
-// ---- Inside Track: six horses, odds per race, a short animated race
-static std::string g_trackLast;
-static int g_trackOdds[6] = {0};
+// ---- Inside Track
 static const char *HORSES[6] = {"Dancin' Poppy", "Black Rock Rooster", "Tax The Poor", "Sir Scrambled", "Wee Scotch", "Downtown Renown"};
-static void TrackNewOdds() { static const int pool[] = {1, 2, 3, 4, 5, 7, 9, 12, 15, 20, 30}; for (int i = 0; i < 6; ++i) g_trackOdds[i] = pool[Rand(11)]; }
-static void TrackRace(int horse) {
-    if (!PayChips(g_casBet)) return;
-    float w[6], tot = 0.f;
-    for (int i = 0; i < 6; ++i) { w[i] = 1.f / (g_trackOdds[i] + 1); tot += w[i]; }
-    float r = Rand(10000) / 10000.f * tot; int winner = 0;
-    for (int i = 0; i < 6; ++i) { if (r < w[i]) { winner = i; break; } r -= w[i]; }
-    float pos[6] = {0}, spd[6];
-    for (int i = 0; i < 6; ++i) spd[i] = 0.9f + Rand(100) / 500.f;
-    spd[winner] += 0.12f;
-    Sound("Race_Start", "dlc_vw_casino_inside_track_sounds");
-    int t0 = Now(), last = t0;
-    for (;;) {
-        int now = Now(); float dt = (now - last) / 1000.f; last = now;
-        bool done = false;
-        for (int i = 0; i < 6; ++i) { pos[i] += dt * 0.075f * (spd[i] + (Rand(100) - 50) / 120.f); if (i == winner && pos[i] >= 1.f) done = true; if (i != winner && pos[i] > 0.985f) pos[i] = 0.985f; }
-        Rect(0.5f, 0.5f, 0.62f, 0.42f, 10, 40, 20, 220);
-        for (int i = 0; i < 6; ++i) {
-            float y = 0.33f + i * 0.06f;
-            Rect(0.5f, y, 0.56f, 0.004f, 255, 255, 255, 60);
-            Text(HORSES[i], 0.205f, y - 0.03f, 0.3f, 4, i == horse ? 255 : 220, i == horse ? 220 : 220, i == horse ? 60 : 220, 255, 1);
-            Rect(0.22f + 0.54f * std::min(pos[i], 1.f), y, 0.012f, 0.03f, 60 + i * 30, 200 - i * 25, 80 + i * 20, 255);
-        }
-        if (done || now - t0 > 30000) break;
-        Wait(0);
-    }
-    int pay = winner == horse ? g_casBet * (g_trackOdds[horse] + 1) : 0;
-    WinChips(pay);
-    g_trackLast = std::string("Winner: ") + HORSES[winner];
-    Notify("~b~Inside Track~s~: " + g_trackLast + (pay ? " - ~g~" + std::to_string(pay) + " chips" : ""));
-    if (pay) Sound("WIN", "HUD_AWARDS");
-    TrackNewOdds();
-    Save();
-}
 
 // ---- menus (opened with E at each spot)
-enum { CM_CASHIER = 100, CM_ROULETTE, CM_RNUM, CM_BLACKJACK, CM_POKER, CM_SLOTS, CM_TRACK };
-static void CycleBet(int lo, int hi) { g_casBet = g_casBet >= hi ? lo : std::min(hi, g_casBet < lo ? lo : g_casBet * (g_casBet < 1000 ? 5 : 2)); }
-static std::string ChipsStr() { return "CHIPS: " + std::to_string(g_chips); }
+enum { CM_CASHIER = 100 };   // the games: CasinoTables.inc
 static bool CasinoMenu(int id, std::string &title, std::string &sub, std::vector<Item> &items) {
     switch (id) {
     case CM_CASHIER: {
-        title = "Cashier"; sub = ChipsStr();
-        for (int n : {1000, 10000, 50000, 250000})
-            items.push_back({"Buy " + std::to_string(n) + " chips", Money(n), "One chip costs $1.", [n] { if (Pay(n)) { WinChips(n); Save(); Sound("PURCHASE", "HUD_LIQUOR_STORE_SOUNDSET"); } }});
-        items.push_back({"Cash out all chips", Money(g_chips), "Turn every chip back into cash.", [] { if (g_chips > 0) { AddCash(g_chips); Notify("Cashed out ~g~" + Money(g_chips)); g_chips = 0; Save(); } }});
-        return true;
-    }
-    case CM_ROULETTE: {
-        const CasTable &t = CAS_TABLES[g_casTable < 0 ? 0 : g_casTable];
-        int lo = t.high ? 100 : 10, hi = t.high ? 5000 : 500;
-        if (g_casBet < lo || g_casBet > hi) g_casBet = lo;
-        title = t.high ? "High Limit Roulette" : "Roulette"; sub = ChipsStr();
-        items.push_back({"Bet", std::to_string(g_casBet), "Select to change the bet. " + g_rouLast, [lo, hi] { CycleBet(lo, hi); }});
-        static const char *names[] = {"", "Red", "Black", "Odd", "Even", "1 to 18", "19 to 36", "1st 12", "2nd 12", "3rd 12", "Column 1", "Column 2", "Column 3"};
-        for (int k = 1; k <= 12; ++k) items.push_back({names[k], k <= 6 ? "1:1" : "2:1", g_rouLast, [k] { RouletteSpin(k, 0); }});
-        items.push_back({"Single number", "35:1 >", "Pick 0, 00 or 1-36.", [] { Open((MenuId)CM_RNUM); }});
-        return true;
-    }
-    case CM_RNUM: {
-        title = "Single Number"; sub = ChipsStr() + "  BET " + std::to_string(g_casBet);
-        for (int n = -1; n <= 36; ++n) {
-            std::string s = n == -1 ? "00" : std::to_string(n);
-            items.push_back({s, n <= 0 ? "green" : IsRed(n) ? "red" : "black", g_rouLast, [n] { RouletteSpin(0, n); }});
-        }
-        return true;
-    }
-    case CM_BLACKJACK: {
-        const CasTable &t = CAS_TABLES[g_casTable < 0 ? 6 : g_casTable];
-        int lo = t.high ? 500 : 50, hi = t.high ? 10000 : 1000;
-        title = t.high ? "High Limit Blackjack" : "Blackjack"; sub = ChipsStr();
-        if (!g_bj.active) {
-            if (g_casBet < lo || g_casBet > hi) g_casBet = lo;
-            items.push_back({"Bet", std::to_string(g_casBet), "Select to change the bet. " + g_bj.last, [lo, hi] { CycleBet(lo, hi); }});
-            items.push_back({"Deal", "", g_bj.last, [] { BJDeal(g_casBet); }});
-        } else {
-            std::string d = "You: " + HandName(g_bj.me) + " (" + std::to_string(BJValue(g_bj.me)) + ")   Dealer: " + HandName(g_bj.dealer, true);
-            items.push_back({"Hit", "", d, [] { g_bj.me.push_back(Draw()); if (BJValue(g_bj.me) >= 21) BJFinish(); }});
-            items.push_back({"Stand", "", d, [] { BJFinish(); }});
-            if (g_bj.me.size() == 2) items.push_back({"Double down", std::to_string(g_bj.bet), d, [] { if (PayChips(g_bj.bet)) { g_bj.bet *= 2; g_bj.me.push_back(Draw()); BJFinish(); } }});
-        }
-        return true;
-    }
-    case CM_POKER: {
-        const CasTable &t = CAS_TABLES[g_casTable < 0 ? 10 : g_casTable];
-        int lo = t.high ? 500 : 50, hi = t.high ? 10000 : 1000;
-        title = t.high ? "High Limit Three Card Poker" : "Three Card Poker"; sub = ChipsStr();
-        if (!g_tcp.active) {
-            if (g_casBet < lo || g_casBet > hi) g_casBet = lo;
-            items.push_back({"Ante", std::to_string(g_casBet), "Select to change the ante. " + g_tcp.last, [lo, hi] { CycleBet(lo, hi); }});
-            items.push_back({"Deal", "", g_tcp.last, [] { TCPDeal(g_casBet); }});
-        } else {
-            std::string d = "Your hand: " + HandName(g_tcp.me) + " (" + PokerName(PokerScore(g_tcp.me)) + ")";
-            items.push_back({"Play", std::to_string(g_tcp.ante), d, [] { TCPResolve(true); }});
-            items.push_back({"Fold", "", d, [] { TCPResolve(false); }});
-        }
-        return true;
-    }
-    case CM_SLOTS: {
-        title = "Slot Machine"; sub = ChipsStr();
-        for (int b : {5, 25, 100, 500, 2500}) items.push_back({"Spin", std::to_string(b), "3 Diamonds x50, Sevens x25, Bells x15, Melons x10, Plums x8, Cherries x5, two Cherries x3. " + g_slotLast, [b] { SlotSpin(b); }});
-        return true;
-    }
-    case CM_TRACK: {
-        title = "Inside Track"; sub = ChipsStr();
-        if (!g_trackOdds[0]) TrackNewOdds();
-        if (g_casBet < 100 || g_casBet > 10000) g_casBet = 100;
-        items.push_back({"Bet", std::to_string(g_casBet), "Select to change the bet. " + g_trackLast, [] { CycleBet(100, 10000); }});
-        for (int i = 0; i < 6; ++i) items.push_back({HORSES[i], std::to_string(g_trackOdds[i]) + "/1", g_trackLast, [i] { TrackRace(i); }});
+        title = "Cashier"; sub = "CASHIER SERVICES";
+        bool bonus = EpochNow() >= g_bonusNext;
+        items.push_back({"Visitor Bonus", bonus ? "1,000" : "", bonus ? "Collect your free chips. You can come back for more tomorrow." : "You have already collected today's free chips.", [bonus] {
+            if (!bonus) return;
+            g_bonusNext = EpochNow() + 24 * 3600; WinChips(1000); Save(); Sound("PURCHASE", "HUD_LIQUOR_STORE_SOUNDSET");
+        }});
+        for (int n : {1000, 5000, 10000, 50000, 250000})
+            items.push_back({"Acquire " + CommaNum(n) + " Chips", Money(n), "You have " + CommaNum(g_chips) + " chips. One chip costs $1.", [n] { PayWhat what("casino chips"); if (Pay(n)) { WinChips(n); Save(); } }});
+        items.push_back({"Trade In Chips", Money(g_chips), "Turn all your chips back into cash.", [] { if (g_chips > 0) { AddCash(g_chips); g_chips = 0; Save(); Sound("PURCHASE", "HUD_LIQUOR_STORE_SOUNDSET"); } }});
         return true;
     }
     }
@@ -445,8 +345,17 @@ static void CasinoTick() {
         if (JustPressed(51)) { const InteriorDef *d = FindInterior("casino"); if (d) TeleportInside(*d); return; }
     }
     bool inside = Dist(mp, CAS_CENTER) < 80.f && mp.z < -40.f;
+    if (CasinoTableTick()) return;
     if (!inside) { if (g_casSpawned) CasinoDespawn(); return; }
-    if (!g_casSpawned) CasinoSpawn();
+    static int since = 0, staffAt = 0;
+    if (!g_casSpawned) {   // once the room is there (10 s at most)
+        if (!since) since = Now();
+        int room = N<int>(N_GET_INTERIOR_FROM_ENTITY, me);
+        if (Now() - since < 10000 && (!room || !NB(N<int>(N_IS_INTERIOR_READY, room)) || !NB(N<int>(N_HAS_COLLISION_LOADED_AROUND_ENTITY, me)))) return;
+        since = 0;
+        CasinoSpawn(); staffAt = Now() + 2000;
+    }
+    if (Now() > staffAt) { staffAt = Now() + 2000; CasinoStaff(); }
     // the podium car turns slowly
     if (Exists(g_casCar)) N(N_SET_ENTITY_HEADING, g_casCar, std::fmod(Now() / 60.f, 360.f));
     if (g_menuOpen) return;
@@ -456,16 +365,16 @@ static void CasinoTick() {
     if (Dist(mp, exitPos) < 25.f) Marker(exitPos, 93, 182, 229);
     if (Dist(mp, exitPos) < 1.5f) { Help("Press ~INPUT_CONTEXT~ to leave the casino."); if (JustPressed(51)) { Teleport(CAS_DOOR.x, CAS_DOOR.y - 1.5f, CAS_DOOR.z, 180.f); return; } }
     if (Dist(mp, CAS_CASHIER) < 20.f) Marker(CAS_CASHIER, 120, 220, 120);
-    if (Dist(mp, CAS_CASHIER) < 1.5f) { Help("Press ~INPUT_CONTEXT~ to use the ~g~cashier~s~ (" + std::to_string(g_chips) + " chips)."); if (JustPressed(51)) OpenCasinoMenu(CM_CASHIER); return; }
+    if (Dist(mp, CAS_CASHIER) < 1.5f) { Help("Press ~INPUT_CONTEXT~ to use the cashier services."); if (JustPressed(51)) OpenCasinoMenu(CM_CASHIER); return; }
     if (Dist(mp, CAS_WHEELSPOT) < 12.f) Marker(CAS_WHEELSPOT, 240, 200, 80);
     if (Dist(mp, CAS_WHEELSPOT) < 1.2f) { Help("Press ~INPUT_CONTEXT~ to spin the ~y~Lucky Wheel~s~."); if (JustPressed(51)) SpinWheel(); return; }
-    if (Dist(mp, CAS_TRACK) < 3.0f) { Help("Press ~INPUT_CONTEXT~ to bet on ~b~Inside Track~s~."); if (JustPressed(51)) OpenCasinoMenu(CM_TRACK); return; }
+    if (Dist(mp, CAS_TRACK) < 3.0f) { Help("Press ~INPUT_CONTEXT~ to bet on ~b~Inside Track~s~."); if (JustPressed(51)) CasinoTrack(); return; }
     for (int i = 0; i < NCASTABLES; ++i) {
         const CasTable &t = CAS_TABLES[i];
         if (Dist2(mp, V3(t.x, t.y, 0)) < 2.4f && std::fabs(mp.z - t.z) < 2.5f) {
             static const char *g[] = {"roulette", "blackjack", "three card poker"};
             Help(std::string("Press ~INPUT_CONTEXT~ to play ~b~") + g[t.game] + "~s~" + (t.high ? " (high limit)." : "."));
-            if (JustPressed(51)) { g_casTable = i; OpenCasinoMenu(t.game == 0 ? CM_ROULETTE : t.game == 1 ? CM_BLACKJACK : CM_POKER); }
+            if (JustPressed(51)) { g_casTable = i; CasinoSitAt(i); }
             return;
         }
     }
@@ -474,9 +383,9 @@ static void CasinoTick() {
     static int nextSlotScan = 0;
     if (Now() > nextSlotScan) {
         nextSlotScan = Now() + 250; g_casSlot = 0;
-        for (const char *s : slots) { int o = N<int>(N_GET_CLOSEST_OBJECT_OF_TYPE, mp.x, mp.y, mp.z, 1.3f, Joaat(s), 0, 0, 0); if (o) { g_casSlot = o; break; } }
+        for (const char *s : slots) { int o = N<int>(N_GET_CLOSEST_OBJECT_OF_TYPE, mp.x, mp.y, mp.z, 1.3f, Joaat(s), 0, 0, 0); if (o) { g_casSlot = o; g_casSlotModel = s; break; } }
     }
-    if (g_casSlot) { Help("Press ~INPUT_CONTEXT~ to play the ~b~slot machine~s~."); if (JustPressed(51)) OpenCasinoMenu(CM_SLOTS); }
+    if (g_casSlot) { Help("Press ~INPUT_CONTEXT~ to play the ~b~slot machine~s~."); if (JustPressed(51)) CasinoSlotAt(g_casSlot, g_casSlotModel); }
 }
 
 // ---------------------------------------------------------------- Garage elevator menu (garages live in GoriOnline.cpp)

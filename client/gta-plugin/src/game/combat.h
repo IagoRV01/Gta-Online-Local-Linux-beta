@@ -5,6 +5,7 @@
 // Puppet-side combat (other players' peds) lives in remote.cpp.
 #pragma once
 #include <cstdint>
+#include <string>
 #include "protocol/protocol.h"
 
 namespace combat {
@@ -17,6 +18,7 @@ void OnKillFeed(const proto::KillFeedMsg &m);
 void OnVehicleDamage(uint16_t from, const std::string &text);
 uint16_t LastVehicleAttacker(int withinMs);   // who last damaged our vehicle that way (0: nobody that recently)
 void OnLocalDeath();                    // called once when our ped dies
+std::string KilledBy();                 // the player who killed us last ("" : nobody else)
 void Reset();                           // leaving YOU / disconnect
 // Weapon of our most recent shot (hits are detected a few frames later, possibly after we died and
 // respawned unarmed); falls back to the weapon in hand when we have not fired for 3 s.

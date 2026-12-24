@@ -58,7 +58,8 @@ static int g_spvIn = -1;
 static int g_avPilot = 0;   // the Avenger's autopilot                 // the special vehicle we are inside of
 static Vec3 g_spvBack{};                  // where we got in (used when the vehicle is gone)
 static float g_spvBackH = 0.f;
-static std::vector<int> g_spvSwapped;    // MOC sections swapped in
+static std::map<int, uint32_t> g_spvSwapped;   // MOC sections swapped in: slot -> model
+static int g_spvTint = 0;                       // the interior's colour, given to its parts as they stream in (SpvTintTick)
 static int g_spvEnterAt = 0;
 
 // where the stations are inside (calibrated in game); kind 0 exit, 1 computer, 2 weapon workshop, 3 vehicle workshop
@@ -68,12 +69,12 @@ static const SpvStation SPV_STATIONS[] = {
     {SPV_MOC, 1, 1103.56f, -3011.0f, -40.0f, "Press ~INPUT_CONTEXT~ to use the Command Center."},
     {SPV_MOC, 2, 1105.2f, 0.f, -40.0f, "Press ~INPUT_CONTEXT~ to use the Weapon Workshop."},
     {SPV_MOC, 3, 1102.0f, -2999.0f, -40.0f, "Press ~INPUT_CONTEXT~ to use the Vehicle Workshop."},
-    {SPV_AVENGER, 0, 529.5f, 4750.6f, -70.0f, "Press ~INPUT_CONTEXT~ to leave the Avenger."},
-    {SPV_AVENGER, 2, 517.0f, 4752.0f, -70.0f, "Press ~INPUT_CONTEXT~ to use the Weapon Workshop."},
-    {SPV_AVENGER, 3, 523.5f, 4752.6f, -70.0f, "Press ~INPUT_CONTEXT~ to use the Vehicle Workshop."},
-    {SPV_AVENGER, 4, 515.96f, 4751.04f, -70.0f, "Press ~INPUT_CONTEXT~ to use the turrets."},          // the turret seats (xm_prop_x17_avengerchair)
-    {SPV_AVENGER, 5, 509.6f, 4750.5f, -70.0f, "Press ~INPUT_CONTEXT~ to take the controls."},          // the cockpit
-    {SPV_AVENGER, 1, 513.3f, 4750.4f, -70.0f, "Press ~INPUT_CONTEXT~ to use the Avenger's operations."},
+    {SPV_AVENGER, 0, -870.50f, -2769.40f, -50.0f, "Press ~INPUT_CONTEXT~ to leave the Avenger."},
+    {SPV_AVENGER, 2, -883.00f, -2768.00f, -50.0f, "Press ~INPUT_CONTEXT~ to use the Weapon Workshop."},
+    {SPV_AVENGER, 3, -876.50f, -2767.40f, -50.0f, "Press ~INPUT_CONTEXT~ to use the Vehicle Workshop."},
+    {SPV_AVENGER, 4, -884.04f, -2768.96f, -50.0f, "Press ~INPUT_CONTEXT~ to use the turrets."},          // the turret seats (xm_prop_x17_avengerchair)
+    {SPV_AVENGER, 5, -890.40f, -2769.50f, -50.0f, "Press ~INPUT_CONTEXT~ to take the controls."},          // the cockpit
+    {SPV_AVENGER, 1, -886.70f, -2769.60f, -50.0f, "Press ~INPUT_CONTEXT~ to use the Avenger's operations."},
     {SPV_TERRORBYTE, 0, -1421.0f, -3016.2f, -80.0f, "Press ~INPUT_CONTEXT~ to leave the Terrorbyte."},
     {SPV_TERRORBYTE, 1, -1421.6f, -3012.6f, -80.0f, "Press ~INPUT_CONTEXT~ to use the Nerve Center."},
     {SPV_TERRORBYTE, 2, -1422.0f, -3015.2f, -80.0f, "Press ~INPUT_CONTEXT~ to use the Weapon Workshop."},
@@ -125,7 +126,7 @@ static void SpvRequest(int k) {
         if (g_spvCab && g_spvVeh[k]) N(N_ATTACH_VEHICLE_TO_TRAILER, g_spvCab, g_spvVeh[k], 1.0f);
     } else g_spvVeh[k] = SpvSpawnModel(SPV[k].model, pos, h);
     if (!g_spvVeh[k]) { SpvForget(k); Notify("~r~Delivery failed, try again."); return; }
-    g_spvBlip[k] = AddBlip(k == SPV_MOC && g_spvCab ? g_spvCab : g_spvVeh[k], SPV[k].blip, SPV[k].blipColour, SPV[k].name);
+    g_spvBlip[k] = OwnVehBlip(g_spvVeh[k], SPV[k].name, k == SPV_MOC ? g_spvCab : 0);
     Notify(std::string("Your ~b~") + SPV[k].name + "~s~ has been delivered nearby.");
     Log("spv: %s requested at %.1f %.1f %.1f", SPV[k].name, pos.x, pos.y, pos.z);
 }
@@ -134,6 +135,104 @@ static void SpvReturn(int k) {
     Notify(std::string("Your ~b~") + SPV[k].name + "~s~ has been returned to your " + SPV[k].needName + ".");
 }
 
+// the sections go back to the empty anchors (the game matches both models: with another one the swap stayed, and the next
+// time the trailer had the old modules)
+static void MocStrip();
+static void SpvUnswap() {
+    MocStrip();
+    for (auto &e : g_spvSwapped) N(N_REMOVE_MODEL_SWAP, 1103.562f, MOC_SLOT_Y[e.first], -40.f, 1.0f, Joaat("gr_prop_inttruck_anchor"), e.second, 0);
+    g_spvSwapped.clear();
+}
+// What the script adds to the sections (func_7293 the lights, func_7306 the screens, func_7302 the living quarters' chairs,
+// func_7304 the command center's monitors, func_7310 the sliding doors and the wall that closes the front)
+struct MocDoor { int obj; float shutX, openX, y, k; };
+static std::vector<int> g_mocObjs;
+static std::vector<MocDoor> g_mocDoors;
+static int g_mocRoomed = 0;   // how many of g_mocObjs are already in the truck's room
+static void MocStrip() {
+    for (int o : g_mocObjs) if (Exists(o)) DeleteEntity(o);
+    g_mocObjs.clear(); g_mocDoors.clear(); g_mocRoomed = 0;
+}
+static int MocObj(const char *model, float x, float y, float z, float h, bool hit) {
+    uint32_t m = Joaat(model);
+    if (!LoadModel(m)) { Log("moc: %s did not load", model); return 0; }
+    int o = N<int>(N_CREATE_OBJECT_NO_OFFSET, m, x, y, z, 0, 0, 0, 0);
+    N(N_SET_MODEL_AS_NO_LONGER_NEEDED, m);
+    if (!o) return 0;
+    N(N_SET_ENTITY_HEADING, o, h);
+    N(N_FREEZE_ENTITY_POSITION, o, 1);
+    if (!hit) N(N_SET_ENTITY_COLLISION, o, 0, 0);
+    g_mocObjs.push_back(o);
+    return o;
+}
+static void MocDress(const int type[3], int tint) {
+    static const char *COL[15] = {"", "w_lg", "w_mu", "w_ol", "w_br", "g_dg", "g_aq", "g_re", "g_mu", "g_ol", "g_bl", "b_bk", "b_bl", "b_ol", "b_re"};
+    MocStrip();
+    int door = tint <= 4 ? 1 : tint <= 10 ? 4 : 7;   // func_7290: both sides in the same colour
+    for (int s = 0; s < 3; ++s) {
+        float y = MOC_SLOT_Y[s], dy = y + 3014.f;
+        int t = type[s];
+        if (s == 2 && type[1] == 5) break;   // the vehicle workshop fills both
+        const char *kind = t == 2 ? "li" : t == 3 ? "co" : t == 4 ? "gu" : t == 5 ? "ca" : t == 6 ? "ve" : nullptr;
+        if (kind) MocObj((std::string("gr_prop_inttruck_light_") + kind + "_" + COL[std::min(14, std::max(1, tint))]).c_str(), 1103.562f, y, -40.f, 0.f, false);
+        if (t == 3) {
+            MocObj("gr_prop_gr_trailer_tv_02", 1103.562f, y, -40.f, 0.f, false);
+            MocObj("gr_prop_gr_trailer_monitor_01", 1103.565f, y, -39.988f, 0.f, false);
+            MocObj("gr_prop_gr_trailer_monitor_02", 1103.565f, y, -40.f, 0.f, false);
+            MocObj("gr_prop_gr_trailer_monitor_03", 1103.565f, y, -40.f, 0.f, false);
+        } else if (t == 2) {
+            MocObj("gr_prop_gr_trailer_tv", 1103.562f, y, -40.f, 0.f, false);
+            if (int o = MocObj("gr_prop_highendchair_gr_01a", 1102.1f, -3010.2f + dy, -39.35f, 115.92f, true)) N(N_SET_OBJECT_TINT_INDEX, o, tint);
+            if (int o = MocObj("gr_prop_highendchair_gr_01a", 1105.05f, -3010.2f + dy, -39.35f, -103.32f, true)) N(N_SET_OBJECT_TINT_INDEX, o, tint);
+            if (int o = MocObj("gr_prop_highendchair_gr_01a", 1105.05f, -3008.75f + dy, -39.35f, -77.76f, true)) N(N_SET_OBJECT_TINT_INDEX, o, tint);
+        }
+        if (s == 0 && t != 2) { int o = MocObj("gr_prop_inttruck_doorblocker", 1103.55f, y, -40.f, 0.f, true); if (o) N(N_SET_OBJECT_TINT_INDEX, o, tint); }
+        else if (int o = MocObj("gr_prop_inttruck_door_01", 1104.105f, y + 0.015f, -40.f, 0.f, true)) {
+            N(N_SET_OBJECT_TINT_INDEX, o, door);
+            if (s) g_mocDoors.push_back({o, 1104.105f, 1105.22f, y + 0.015f, 0.f});
+        }
+    }
+    int last = type[1] == 5 ? 5 : type[2];
+    if (last == 2 || last == 3 || last == 4)   // the way in, at the back
+        if (int o = MocObj("gr_prop_inttruck_door_01", 1104.105f, -2989.985f, -40.f, 0.f, true)) N(N_SET_OBJECT_TINT_INDEX, o, door);
+}
+static void MocDoorsTick() {   // open by themselves as you come close
+    Vec3 me = Pos(Me());
+    if (g_mocRoomed < (int)g_mocObjs.size()) {   // an object put on the floor's edge counts as outside: neither it nor its lights are drawn
+        int in = N<int>(N_GET_INTERIOR_FROM_ENTITY, Me()), room = N<int>(N_GET_ROOM_KEY_FROM_ENTITY, Me());
+        if (in && room) {
+            for (int o : g_mocObjs) { Log("moc: object %d room %x -> %x", o, N<int>(N_GET_ROOM_KEY_FROM_ENTITY, o), room); N(N_FORCE_ROOM_FOR_ENTITY, o, in, room); }
+            g_mocRoomed = (int)g_mocObjs.size();
+        }
+    }
+    float dt = N<float>(N_GET_FRAME_TIME) * 2.5f;
+    for (MocDoor &d : g_mocDoors) {
+        bool open = std::fabs(me.y - d.y) < 1.9f;
+        if ((open && d.k >= 1.f) || (!open && d.k <= 0.f)) continue;
+        if (d.k == (open ? 0.f : 1.f)) N(N_PLAY_SOUND_FROM_COORD, -1, open ? "Open" : "Close", d.shutX, d.y, -39.f, "DLC_GR_Sliding_Door_Sounds", 0, 0, 0);
+        d.k = open ? std::min(1.f, d.k + dt) : std::max(0.f, d.k - dt);
+        N(N_SET_ENTITY_COORDS_NO_OFFSET, d.obj, d.shutX + (d.openX - d.shutX) * d.k, d.y, -40.f, 0, 0, 1);
+    }
+}
+// The colours, as am_mp_armory_truck func_7294 and am_mp_armory_aircraft func_474: asked for until each part is there to take it
+static void SpvTintTick() {
+    static int next = 0;
+    if (Now() < next) return;
+    next = Now() + 300;
+    if (g_spvIn == SPV_MOC) {
+        for (auto &e : g_spvSwapped) N(N_SET_TINT_INDEX_CLOSEST_BUILDING_OF_TYPE, 1103.562f, MOC_SLOT_Y[e.first], -40.f, 10.0f, e.second, g_spvTint);
+    } else if (g_spvIn == SPV_AVENGER) {
+        for (const char *p : {"tint_ribs_01a", "tint_fabric_01a", "tint_ribs_02a", "tint_strut_01a", "tint_runners_01a", "tint_shell_01a", "tint_seat_01b", "cctv_unit", "tint_netting_01a",
+                              "osp_control_station_01a", "osp_control_station_01b", "osp_control_station_01c", "osp_gun_mod_station", "osp_vehicle_mod_station", "osp_new_panel",
+                              "tint_seat_3b", "tint_seat_2b", "thruster_secure"})
+            N(N_SET_TINT_INDEX_CLOSEST_BUILDING_OF_TYPE, -879.45f, -2766.96f, -47.63f, 50.f, Joaat((std::string("m23_1_m231_1_") + p).c_str()), g_spvTint);
+        static const float CHAIR[3][2] = {{-6.756f, -0.0039f}, {-7.594f, -0.2681f}, {-4.044f, 1.0449f}};
+        for (auto &c : CHAIR) {
+            int o = N<int>(N_GET_CLOSEST_OBJECT_OF_TYPE, -880.f + c[0], -2770.f + c[1], -49.394f, 0.6f, Joaat("xm_prop_x17_avengerchair"), 0, 0, 0);
+            if (Exists(o)) N(N_SET_OBJECT_TINT_INDEX, o, g_spvTint);
+        }
+    }
+}
 // The interior with what you bought: entity sets (Avenger, Terrorbyte) or section models (MOC)
 static void SpvEnter(int k) {
     const InteriorDef *d = FindInterior(SPV[k].interior);
@@ -151,7 +250,8 @@ static void SpvEnter(int k) {
         char b[48];
         for (int i = 1; i <= 25; ++i) { std::snprintf(b, sizeof b, "Int_03_ba_Design_%02d", i); if (i != std::max(0, ch[1]) + 1) g_unsets.push_back(b); }
         std::snprintf(b, sizeof b, "Int_03_ba_Design_%02d", std::max(0, ch[1]) + 1); add(b);
-        add("Int_03_ba_Tint:" + std::to_string(std::max(0, ch[0]) + 1));   // tint 0 is the debug palette add("Int_03_ba_Light_Rig1");
+        add("Int_03_ba_Tint:" + std::to_string(std::max(0, ch[0]) + 1));   // tint 0 is the debug palette
+        add("Int_03_ba_Light_Rig1");
         if (ch[3] == 1) add("Int_03_ba_drone"); else g_unsets.push_back("Int_03_ba_drone");
         if (ch[4] == 1) add("Int_03_ba_weapons_mod"); else g_unsets.push_back("Int_03_ba_weapons_mod");
         if (ch[5] == 1) add("Int_03_ba_bikemod"); else g_unsets.push_back("Int_03_ba_bikemod");
@@ -160,25 +260,25 @@ static void SpvEnter(int k) {
     dd.sets = sets.empty() ? d->sets : sets.c_str();
     if (k == SPV_MOC) {   // swap the trailer's anchors for the sections you bought (am_mp_armory_truck func_7307/func_7313)
         uint32_t anchor = Joaat("gr_prop_inttruck_anchor");
-        g_spvSwapped.clear();
+        SpvUnswap();
         for (int s = 0; s < 3; ++s) {
             int type = ch[1 + s] < 0 ? (s == 0 ? 3 : 1) : ch[1 + s];
             if (s == 2 && ch[2] == 5) continue;   // the vehicle workshop takes modules 2 and 3
             uint32_t m = Joaat(MocSectionModel(type, s));
             LoadModel(m);
             N(N_CREATE_MODEL_SWAP, 1103.562f, MOC_SLOT_Y[s], -40.f, 1.0f, anchor, m, 1);
-            g_spvSwapped.push_back(s);
+            g_spvSwapped[s] = m;
         }
     }
     g_spvBack = Exists(g_spvVeh[k]) ? SpvEntry(k) : Pos(Me());
     g_spvBackH = Exists(g_spvVeh[k]) ? N<float>(N_GET_ENTITY_HEADING, g_spvVeh[k]) + 180.f : N<float>(N_GET_ENTITY_HEADING, Me());
     TeleportInside(dd);
-    if (k == SPV_MOC) {   // the colour: the sections' tint (func_7294)
-        int tint = std::max(0, ch[4]) + 1;   // func_7280: white is tint 1, the others follow (tint 0 is the sections' debug palette)
-        for (int s = 0; s < 3; ++s) {
-            int type = ch[1 + s] < 0 ? (s == 0 ? 3 : 1) : ch[1 + s];
-            N(N_SET_TINT_INDEX_CLOSEST_BUILDING_OF_TYPE, 1103.562f, MOC_SLOT_Y[s], -40.f, 10.0f, Joaat(MocSectionModel(type, s)), tint);
-        }
+    g_spvTint = std::max(0, ch[k == SPV_MOC ? 4 : 0]) + 1;   // func_7280 / func_474: the first colour is tint 1 (tint 0 is the parts' debug palette)
+    if (k == SPV_AVENGER) { char b[40]; std::snprintf(b, sizeof b, "mp_x17dlc_int_01_tint%d", g_spvTint); N(N_SET_TIMECYCLE_MODIFIER, b); }
+    if (k == SPV_MOC) {
+        int type[3];
+        for (int s = 0; s < 3; ++s) type[s] = ch[1 + s] < 0 ? (s == 0 ? 3 : 1) : ch[1 + s];
+        MocDress(type, g_spvTint);
     }
     g_spvIn = k;
     g_spvEnterAt = Now();
@@ -189,6 +289,7 @@ static void SpvExit() {
     int k = g_spvIn;
     if (k < 0) return;
     g_spvIn = -1;
+    if (k == SPV_AVENGER) N(N_CLEAR_TIMECYCLE_MODIFIER);
     Vec3 p = Exists(g_spvVeh[k]) ? SpvEntry(k) : g_spvBack;
     float h = Exists(g_spvVeh[k]) ? N<float>(N_GET_ENTITY_HEADING, g_spvVeh[k]) + 180.f : g_spvBackH;
     bool air = k == SPV_AVENGER && AvengerFlying();
@@ -203,9 +304,7 @@ static void SpvExit() {
         N(N_SET_ENTITY_HEADING, Me(), h);
     } else Teleport(p.x, p.y, p.z + 0.5f, h);
     if (k == SPV_MOC) {
-        uint32_t anchor = Joaat("gr_prop_inttruck_anchor");
-        for (int s : g_spvSwapped) N(N_REMOVE_MODEL_SWAP, 1103.562f, MOC_SLOT_Y[s], -40.f, 1.0f, anchor, 0u, 0);
-        g_spvSwapped.clear();
+        SpvUnswap();
     }
     N(N_DO_SCREEN_FADE_IN, 500);
     Log("spv: left the %s", SPV[k].name);
@@ -240,6 +339,7 @@ static void RemoteCamOff() {
     g_turCam = 0;
     N(N_CLEAR_FOCUS);
     N(N_CLEAR_TIMECYCLE_MODIFIER);
+    if (g_spvIn == SPV_AVENGER) { char b[40]; std::snprintf(b, sizeof b, "mp_x17dlc_int_01_tint%d", g_spvTint); N(N_SET_TIMECYCLE_MODIFIER, b); }
 }
 static void TurretStart(int spv) {
     int v = g_spvVeh[spv];
@@ -448,7 +548,9 @@ static void SpecialVehiclesTick() {
     if (g_spvIn < 0) return;
     const InteriorDef *d = FindInterior(SPV[g_spvIn].interior);
     Vec3 me = Pos(Me());
-    if (!d || Dist(me, V3(d->x, d->y, d->z)) > 60.f) { g_spvIn = -1; return; }   // teleported away / died
+    if (!d || Dist(me, V3(d->x, d->y, d->z)) > 60.f) { if (g_spvIn == SPV_AVENGER) N(N_CLEAR_TIMECYCLE_MODIFIER); if (g_spvIn == SPV_MOC) SpvUnswap(); g_spvIn = -1; return; }   // teleported away / died
+    SpvTintTick();
+    if (g_spvIn == SPV_MOC) MocDoorsTick();
     if (g_menuOpen || Now() - g_spvEnterAt < 1000) return;
     const SpvStation *best = nullptr;   // the nearest one (the Terrorbyte's are close together)
     float bd = 1.4f;
@@ -671,13 +773,36 @@ static std::string WeaponName(const char *name) {
         {"WEAPON_MICROSMG", "WT_SMG_MCR"}, {"WEAPON_ASSAULTSMG", "WT_SMG_ASL"}, {"WEAPON_PUMPSHOTGUN", "WT_SG_PMP"},
         {"WEAPON_SAWNOFFSHOTGUN", "WT_SG_SOF"}, {"WEAPON_ASSAULTSHOTGUN", "WT_SG_ASL"}, {"WEAPON_BULLPUPSHOTGUN", "WT_SG_BLP"},
         {"WEAPON_COMBATPISTOL", "WT_PIST_CBT"}, {"WEAPON_APPISTOL", "WT_PIST_AP"}, {"WEAPON_PISTOL50", "WT_PIST_50"}, {"WEAPON_COMBATMG", "WT_MG_CBT"},
-        {"WEAPON_GRENADELAUNCHER", "WT_GL"}, {"WEAPON_MINIGUN", "WT_MINIGUN"}, {"WEAPON_RPG", "WT_RPG"}, {"WEAPON_PISTOL", "WT_PIST"}};
+        {"WEAPON_GRENADELAUNCHER", "WT_GL"}, {"WEAPON_MINIGUN", "WT_MINIGUN"}, {"WEAPON_RPG", "WT_RPG"}, {"WEAPON_PISTOL", "WT_PIST"}, {"WEAPON_NIGHTSTICK", "WT_NGTSTK"}, {"WEAPON_STUNGUN", "WT_STUN"}};
     auto it = fix.find(name);
     std::string t = Label(it != fix.end() ? it->second : s.c_str());
     if (!t.empty()) return t;
     std::string pretty = name + 7;
     for (auto &ch : pretty) ch = ch == '_' ? ' ' : (char)std::tolower(ch);
+    if (!pretty.empty()) pretty[0] = (char)std::toupper(pretty[0]);
     return pretty;
+}
+static std::string WeaponDesc(const char *name) {   // the game's own text about it (WTD_...), empty if it has none
+    static std::map<std::string, std::string> known;
+    auto k = known.find(name);
+    if (k != known.end()) return k->second;
+    static const std::map<std::string, const char *> base = {{"WEAPON_PISTOL", "WTD_PIST"}, {"WEAPON_COMBATPISTOL", "WTD_PIST_CBT"}, {"WEAPON_APPISTOL", "WTD_PIST_AP"},
+        {"WEAPON_MICROSMG", "WTD_SMG_MCR"}, {"WEAPON_SMG", "WTD_SMG"}, {"WEAPON_ASSAULTSMG", "WTD_SMG_ASL"}, {"WEAPON_ASSAULTRIFLE", "WTD_RIFLE_ASL"}, {"WEAPON_CARBINERIFLE", "WTD_RIFLE_CBN"},
+        {"WEAPON_ADVANCEDRIFLE", "WTD_RIFLE_ADV"}, {"WEAPON_MG", "WTD_MG"}, {"WEAPON_COMBATMG", "WTD_MG_CBT"}, {"WEAPON_PUMPSHOTGUN", "WTD_SG_PMP"}, {"WEAPON_SAWNOFFSHOTGUN", "WTD_SG_SOF"},
+        {"WEAPON_ASSAULTSHOTGUN", "WTD_SG_ASL"}, {"WEAPON_BULLPUPSHOTGUN", "WTD_SG_BLP"}, {"WEAPON_SNIPERRIFLE", "WTD_SNIP_RIF"}, {"WEAPON_HEAVYSNIPER", "WTD_SNIP_HVY"}, {"WEAPON_GRENADELAUNCHER", "WTD_GL"},
+        {"WEAPON_RPG", "WTD_RPG"}, {"WEAPON_MINIGUN", "WTD_MINIGUN"}, {"WEAPON_GRENADE", "WTD_GNADE"}, {"WEAPON_SMOKEGRENADE", "WTD_GNADE_SMK"}, {"WEAPON_STICKYBOMB", "WTD_GNADE_STK"},
+        {"WEAPON_MOLOTOV", "WTD_MOLOTOV"}, {"WEAPON_STUNGUN", "WTD_STUN"}, {"WEAPON_PETROLCAN", "WTD_PETROL"}};
+    std::string t;
+    DlcWeapon d{};
+    if (DlcWeaponIndex(Joaat(name), &d) >= 0) t = Label(d.label[1]);
+    if (t.empty()) {
+        auto it = base.find(name);
+        std::string l = it != base.end() ? it->second : std::string("WTD_") + (name + 7);
+        t = Label(l.c_str());
+        if (t.empty()) t = Label((l + "_S").c_str());
+    }
+    size_t x = t.find(" Exclusive content"); if (x != std::string::npos) t.erase(x);   // the offers of its day
+    return known[name] = t;
 }
 static std::string WsKey(uint32_t w) { char b[32]; std::snprintf(b, sizeof b, "@wt|%08X", w); return b; }
 static std::string WcKey(uint32_t w, uint32_t c) { char b[40]; std::snprintf(b, sizeof b, "@wc|%08X|%08X", w, c); return b; }
@@ -707,7 +832,7 @@ static const char *MOD_SLOT_NAMES[50] = {"Spoilers", "Front Bumper", "Rear Bumpe
     "Seats", "Steering Wheel", "Shift Lever", "Plaques", "Speakers", "Trunk", "Hydraulics", "Engine Block", "Air Filter", "Struts",
     "Arch Cover", "Aerials", "Trim Design", "Tank", "Windows", "", "Livery", ""};
 struct SpvBay { int k; float x, y, z, h; };
-static const SpvBay SPV_BAYS[] = {{SPV_MOC, 1103.56f, -2997.2f, -40.0f, 180.f}, {SPV_AVENGER, 525.0f, 4750.5f, -70.0f, 90.f}};   // the rear half of the trailer / the hold
+static const SpvBay SPV_BAYS[] = {{SPV_MOC, 1103.56f, -2997.2f, -40.0f, 180.f}, {SPV_AVENGER, -875.0f, -2769.5f, -50.0f, 90.f}};   // the rear half of the trailer / the hold
 static int g_wsIdx = -1;   // the vehicle in the workshop, its garage record
 static int VehicleValue(int idx) {
     if (idx < 0 || idx >= (int)g_garage.size()) return g_wsValue > 0 ? g_wsValue : 100000;   // not a garage vehicle (LS Customs)
@@ -791,7 +916,7 @@ static bool SpvMenu(const Frame &f, std::string &title, std::string &sub, std::v
             char lbl[32]; std::snprintf(lbl, sizeof lbl, mk2 ? "WCT_C_TINT_%d" : "WM_TINT%d", t);
             int price = mk2 ? 5000 : (t < 8 ? WS_TINT_PRICE[t] : 5000);
             std::string label = LabelOr(lbl, "Tint " + std::to_string(t));
-            items.push_back({label, t == cur ? "Owned" : Money(price), "A tint for this weapon.", [w, t, price] {
+            items.push_back({label, t == cur ? "#gunclub" : Money(price), "A tint for this weapon.", [w, t, price] {
                 if (N<int>(N_GET_PED_WEAPON_TINT_INDEX, Me(), w) == t) return;
                 PayWhat what("weapon tint");
                 if (!Pay(price)) return;
@@ -804,7 +929,7 @@ static bool SpvMenu(const Frame &f, std::string &title, std::string &sub, std::v
             if (!NB(N<int>(N_DOES_WEAPON_TAKE_WEAPON_COMPONENT, w, m.comp))) continue;
             bool has = NB(N<int>(N_HAS_PED_GOT_WEAPON_COMPONENT, me, w, m.comp));
             uint32_t comp = m.comp; int price = m.price;
-            items.push_back({m.name, has ? "Equipped" : Money(price), has ? "Select to remove it." : "Attach it to this weapon.", [w, comp, price] {
+            items.push_back({m.name, has ? "#gunclub" : Money(price), has ? "Select to remove it." : "Attach it to this weapon.", [w, comp, price] {
                 int me2 = Me();
                 if (NB(N<int>(N_HAS_PED_GOT_WEAPON_COMPONENT, me2, w, comp))) { N(N_REMOVE_WEAPON_COMPONENT_FROM_PED, me2, w, comp); g_cust.erase(WcKey(w, comp)); Save(); return; }
                 PayWhat what("weapon attachment");
@@ -843,7 +968,7 @@ static bool SpvMenu(const Frame &f, std::string &title, std::string &sub, std::v
             if (t == 18 || t == 22) {
                 bool on = NB(N<int>(N_IS_TOGGLE_MOD_ON, v, t));
                 int price = ModPrice(g_wsIdx, t, 0);
-                items.push_back({MOD_SLOT_NAMES[t], on ? "Installed" : Money(price), "", [t, price] {
+                items.push_back({MOD_SLOT_NAMES[t], on ? "#garage" : Money(price), "", [t, price] {
                     int v2 = g_wsVeh; if (!Exists(v2)) return;
                     if (NB(N<int>(N_IS_TOGGLE_MOD_ON, v2, t))) { N(N_TOGGLE_VEHICLE_MOD, v2, t, 0); return; }
                     PayWhat what("vehicle modification");
@@ -872,7 +997,7 @@ static bool SpvMenu(const Frame &f, std::string &title, std::string &sub, std::v
             int cur = N<int>(N_GET_VEHICLE_WINDOW_TINT, v);
             for (int i = 0; i < 7; ++i) {
                 int price = i == 0 ? 0 : ModPrice(g_wsIdx, 46, 0);
-                items.push_back({tints[i], cur == i ? "Installed" : Money(price), "", [i, price] {
+                items.push_back({tints[i], cur == i ? "#garage" : Money(price), "", [i, price] {
                     PayWhat what("vehicle modification");
                     if (price > 0 && !Pay(price)) return;
                     N(N_SET_VEHICLE_WINDOW_TINT, g_wsVeh, i); Sound("PURCHASE", "HUD_LIQUOR_STORE_SOUNDSET");
@@ -890,7 +1015,7 @@ static bool SpvMenu(const Frame &f, std::string &title, std::string &sub, std::v
                 if (nm.empty()) nm = (t == 11 || t == 12 || t == 13 || t == 15 || t == 16 ? "Level " : "Option ") + std::to_string(i + 1);
             }
             int price = i < 0 ? 0 : ModPrice(g_wsIdx, t, i);
-            items.push_back({nm, cur == i ? "Installed" : Money(price), "", [t, i, price] {
+            items.push_back({nm, cur == i ? "#garage" : Money(price), "", [t, i, price] {
                 int v2 = g_wsVeh; if (!Exists(v2) || N<int>(N_GET_VEHICLE_MOD, v2, t) == i) return;
                 PayWhat what("vehicle modification");
                 if (price > 0 && !Pay(price)) return;
@@ -911,7 +1036,7 @@ static bool SpvMenu(const Frame &f, std::string &title, std::string &sub, std::v
         int curc = f.param == 0 ? a : b, price = ModPrice(g_wsIdx, 0, 0);
         for (auto &c : COLS) {
             int col = c.c, which = f.param;
-            items.push_back({c.name, curc == col ? "Installed" : Money(price), "", [col, which, price] {
+            items.push_back({c.name, curc == col ? "#garage" : Money(price), "", [col, which, price] {
                 int v2 = g_wsVeh; if (!Exists(v2)) return;
                 PayWhat what("vehicle respray");
                 if (!Pay(price)) return;

@@ -275,6 +275,6 @@ GodEye es una web que corre en el PC servidor junto al servidor del juego:
 - un juego asimétrico en la web: hackers, centralita de policía y operadores juegan contra los jugadores sin GTA.
 
 Su guía es [godeye/README.md](../godeye/README.md) (en inglés). Resumen:
-1. Instala Node.js 24 y arranca GodEye (`GodEye.exe`, o `node src/main.ts` en `godeye/backend`).
+1. Arranca `GodEye.exe` (desde el código: `./build.sh godeye`, necesita Rust; las versiones hasta la v0.4.0 necesitan además Node.js 24).
 2. Ábrelo en el PC servidor.
 3. Pulsa **Set up GodEye** para crear la primera cuenta: la del ADMIN, con el panel de control.

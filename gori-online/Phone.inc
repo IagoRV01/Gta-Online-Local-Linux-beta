@@ -22,6 +22,12 @@ static const PhoneApp PHONE_ONLINE[] = {
     {21, "CELL_37", 3, "AppJIPMP", 14, 1}, {14, "CELL_29", 4, "appMPJobListNEW", 12, 1}, {10, "CELL_16", 5, "appSettings", 24, 1},
     {3, "CELL_7", 6, "appCamera", 1, 1}, {2, "CELL_2", 7, "appInternet", 6, 1}, {24, "CELL_BOSSAGE", 8, "appMPBossAgency", 57, 1},
 };
+// the apps with what you own: the Garment Factory's Darnell Inc. takes Settings' place (cellphone_flashhand func_109)
+static std::vector<PhoneApp> PhoneApps() {
+    std::vector<PhoneApp> v(std::begin(PHONE_ONLINE), std::end(PHONE_ONLINE));
+    if (DarnellProp() >= 0) for (PhoneApp &a : v) if (a.slot == 10) a = {23, "CELL_HACKER_ROB", 5, "appHackerDen", 62, 1};
+    return v;
+}
 static std::vector<uint64_t> g_phoneStory;   // the story table, saved while ours is in
 static bool g_phoneOnline = false;
 static void PhoneLabel(uint64_t *at, const char *s) {   // a TEXT_LABEL_31: 4 script vars
@@ -47,7 +53,7 @@ static void PhoneWriteOnline() {
     }
     if (g_phoneStory.empty()) g_phoneStory.assign(t, t + PH_APPS * PH_STRIDE);
     for (int i = 0; i < PH_APPS; ++i) t[i * PH_STRIDE + 4] = (uint64_t)(int64_t)-99;   // every app hidden
-    for (const PhoneApp &a : PHONE_ONLINE) {
+    for (const PhoneApp &a : PhoneApps()) {
         uint64_t *e = t + a.slot * PH_STRIDE;
         PhoneLabel(e + 0, a.label);
         e[4] = (uint64_t)(int64_t)a.pos;
@@ -78,6 +84,7 @@ static void PhoneAway(const char *script) {
     N(N_DESTROY_MOBILE_PHONE);
     if (uint64_t *st = GlobalPtr(21650)) *st = 3;   // Global_21649.f_1
 }
+static bool OrgNeedAny();   // Org.inc
 static bool PhoneIntercept(const char *script, std::function<void()> act) {
     uint32_t h = Joaat(script);
     if (N<int>(N_GET_NUMBER_OF_THREADS_RUNNING_THE_SCRIPT_WITH_THIS_HASH, h) <= 0) return false;
@@ -168,12 +175,20 @@ static void PhoneTick() {
             uint64_t *posApp = GlobalPtr(PH_POS_APP), *drawn = GlobalPtr(PH_POS_DRAWN), *movie = GlobalPtr(21630), *sel = GlobalPtr(21629);
             bool stale = false;
             uint64_t *pst = GlobalPtr(PH_STATE);
-            bool home = !pst || (int64_t)*pst < 6;   // 6+: an app is up (redrawing the home screen would hide it)
+            bool home = !pst || (int64_t)*pst < 7;   // 5 and 6: the home screen; 7+: an app is up (redrawing the home screen would hide it)
             if (posApp && drawn && movie && home)
-                for (const PhoneApp &a : PHONE_ONLINE) if (drawn[a.pos] && (int64_t)posApp[a.pos] != a.slot) stale = true;
+                for (const PhoneApp &a : PhoneApps()) if (drawn[a.pos] && (int64_t)posApp[a.pos] != a.slot) stale = true;
+            // seen 2026-12-22: the script had put our apps in its map by the time we looked, with the story's still on the screen
+            // (no SecuroServ, no Job List): drawn again three times just after the phone opens or an app closes, whatever the map says
+            static int openAt = 0, drawnAgain = 3; static bool wasHome = false;
+            bool isHome = home && movie && *movie;
+            if (isHome && !wasHome) { openAt = Now(); drawnAgain = 0; }
+            wasHome = isHome;
+            static const int AGAIN[] = {60, 300, 800};
+            if (isHome && drawnAgain < 3 && Now() - openAt >= AGAIN[drawnAgain]) { ++drawnAgain; stale = posApp && drawn; }
             if (stale) {
                 int mv = (int)(int64_t)*movie;
-                for (const PhoneApp &a : PHONE_ONLINE) {
+                for (const PhoneApp &a : PhoneApps()) {
                     posApp[a.pos] = (uint64_t)(int64_t)a.slot;
                     drawn[a.pos] = 1;
                     N(N_BEGIN_SCALEFORM_MOVIE_METHOD, mv, "SET_DATA_SLOT");
@@ -189,13 +204,14 @@ static void PhoneTick() {
                 N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_INT, 1);
                 N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_INT, sel ? (int)(int64_t)*sel : 4);
                 N(N_END_SCALEFORM_MOVIE_METHOD);
-                Log("phone: home screen redrawn with GTA Online's apps");
+                if (drawnAgain < 2) Log("phone: home screen redrawn with GTA Online's apps");
             }
         }
         PhoneCallTick();
         PhoneIntercept("appMPJobListNEW", [] { OpenMenuAt(M_JOBS); });   // Job List: the invites and the open Jobs
         PhoneIntercept("AppJIPMP", [] { OpenMenuAt(M_QUICK); });   // Quick Job
-        PhoneIntercept("appMPBossAgency", [] { OpenMenuAt(M_BIZ); });
+        PhoneIntercept("appHackerDen", [] { if (OrgNeedAny()) BizOpenDarnell(-2); });   // a boss only, as in Online   // Darnell Inc.
+        // appMPBossAgency (SecuroServ) runs: Org.inc gives it its rows
     } else if (g_phoneOnline) {
         PhoneRestoreStory();
         PhoneContactsOnline(false);

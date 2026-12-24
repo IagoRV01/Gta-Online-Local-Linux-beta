@@ -919,7 +919,9 @@ static void AwTrapCamTick() {
         Sound("NAV_LEFT_RIGHT", "HUD_FRONTEND_DEFAULT_SOUNDSET");
     }
     if (g_aw.trapCam < 0) {   // the box's own view: the Trap Cam, and the Arena War Wheel
-        Text(std::string(usable.empty() ? "" : "Trap Cam:  LEFT / RIGHT  look at a trap        ") + "SPACE  spin the Arena War Wheel (" + (g_aw.wheelSpins ? "$5,000" : "free") + ")", 0.5f, 0.9f, 0.4f, 4, 255, 255, 255, 220, 0, 1.f, true);
+        std::vector<std::pair<int, std::string>> keys = {{22, std::string("Spin the Arena War Wheel (") + (g_aw.wheelSpins ? "$5,000" : "free") + ")"}};
+        if (!usable.empty()) { keys.push_back({175, "Trap Cam"}); keys.push_back({174, ""}); }
+        Buttons(keys);
         if (JustPressed(22)) AwWheelSpin(-1);
         return;
     }
@@ -929,8 +931,11 @@ static void AwTrapCamTick() {
     bool there = Exists(t.obj);
     int left = (g_aw.trapCamAt - Now() + 999) / 1000;
     if (there) N(N_DRAW_MARKER, 0, t.p.x, t.p.y, t.p.z + 3.2f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 1.4f, 1.4f, 1.4f, 255, 140, 0, 200, 1, 0, 2, 0, 0, 0, 0);
-    Text(std::string("Trap Cam:  ") + AW_TRAP_NAMES[t.kind] + (!there ? "  (gone for now)" : left > 0 ? "  ready in " + std::to_string(left) + " s" : "  SPACE  set it off") + "     LEFT / RIGHT  next     DOWN  back",
-         0.5f, 0.9f, 0.4f, 4, 255, there && left <= 0 ? 200 : 255, there && left <= 0 ? 80 : 255, 220, 0, 1.f, true);
+    RaceBar(0, "TRAP CAM", AW_TRAP_NAMES[t.kind]);
+    RaceBar(1, "STATUS", !there ? "GONE" : left > 0 ? "00:" + std::string(left < 10 ? "0" : "") + std::to_string(left) : "~g~READY");
+    std::vector<std::pair<int, std::string>> keys = {{173, "Back"}, {175, "Next Trap"}, {174, ""}};
+    if (there && left <= 0) keys.push_back({22, "Set Off"});
+    Buttons(keys);
     if (there && left <= 0 && JustPressed(22)) AwTrapCamFire();
 }
 
@@ -2534,7 +2539,7 @@ static void ArenaWarTick() {
             if (Now() - g_aw.layoutFrom > 12000) { Log("arena: no layout from the host: our own"); AwMakeLayout(); g_aw.layout = true; }
             else {
                 if (Now() >= g_aw.layoutAskAt) { g_aw.layoutAskAt = Now() + 2000; AwSend("awq", AwMyName()); }
-                Text("Waiting for the host's arena...", 0.5f, 0.85f, 0.45f, 4, 255, 200, 80, 255, 0, 1.f, true);
+                Spinner("Waiting for the host's arena");
                 return;
             }
         }
@@ -2684,7 +2689,7 @@ static int g_awBlip = 0;
 static void ArenaWarWorldTick() {
     if (!YouActive()) { RemoveBlip(g_awBlip); return; }
     if (!g_awBlip) {
-        g_awBlip = CoordBlip(V3(-376.f, -1862.f, 20.f), 643, 17, "Arena War", true);
+        g_awBlip = CoordBlip(V3(-376.f, -1862.f, 20.f), 643, 0, "Arena War", true);
     }
     if (g_menuOpen || g_aw.phase != AWP_NONE || g_mActive || InAnyVehicle()) return;
     if (Dist(Pos(Me()), V3(-376.f, -1862.f, 20.f)) < 3.f) {

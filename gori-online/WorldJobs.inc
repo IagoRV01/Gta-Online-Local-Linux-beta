@@ -17,13 +17,15 @@ static void WorldJobsList() {
         j.open = [i] { OpenRaceCorona(i); };
         g_wjobs.push_back(j);
     }
-    for (int i = 0; i < NSV_LOCS && !(g_hideJobs & 2); ++i) {
-        WorldJob j; j.name = SV_LOCS[i].name; j.type = "Survival"; j.players = "1-4"; j.sprite = 305; j.at = V3(SV_LOCS[i].x, SV_LOCS[i].y, SV_LOCS[i].z);
+    for (int i : SvIds()) {
+        if (g_hideJobs & 2) break;
+        WorldJob j; j.name = SvAt(i).name; j.type = "Survival"; j.rockstar = i < NSV_LOCS; j.players = "1-4"; j.sprite = 305; j.at = V3(SvAt(i).x, SvAt(i).y, SvAt(i).z);
         j.open = [i] { OpenSvCorona(i); };
         g_wjobs.push_back(j);
     }
-    for (int i = 0; i < NDM_ARENAS && !(g_hideJobs & 4); ++i) {
-        WorldJob j; j.name = DM_ARENAS[i].name; j.type = "Deathmatch"; j.players = "2-8"; j.sprite = 310; j.at = V3(DM_ARENAS[i].x, DM_ARENAS[i].y, DM_ARENAS[i].z);
+    for (int i : DmIds()) {
+        if (g_hideJobs & 4) break;
+        WorldJob j; j.name = DmAt(i).name; j.type = "Deathmatch"; j.rockstar = i < NDM_ARENAS; j.players = "2-8"; j.sprite = 310; j.at = V3(DmAt(i).x, DmAt(i).y, DmAt(i).z);
         j.open = [i] { OpenDmCorona(i); };
         g_wjobs.push_back(j);
     }
@@ -61,7 +63,7 @@ static void WorldJobPlace(int i) {
     Log("map job %s: start in the air, corona %s %.0f %.0f %.0f", j.name.c_str(), j.none ? "none" : "at", j.at.x, j.at.y, j.at.z);
 }
 static void WorldJobsTick() {
-    bool want = YouActive() && Freemode() && !g_mActive && !CreatorOn() && g_race.phase == RP_NONE && !g_passive && !CoronaActive() && !NjActive();
+    bool want = YouActive() && Freemode() && !g_mActive && !CreatorOn() && g_race.phase == RP_NONE && !g_passive && !CoronaActive() && !NjActive() && !g_jpOn;
     if (!want || g_wjobReset) {
         g_wjobReset = false; g_wjobs.clear();
         for (int &b : g_wjobBlips) RemoveBlip(b);

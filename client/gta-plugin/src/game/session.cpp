@@ -1,4 +1,6 @@
+#include "game/link.h"
 #include "game/session.h"
+#include "game/creations.h"
 #include <shlobj.h>
 #include <cstdio>
 #include <cstring>
@@ -189,6 +191,25 @@ std::string CanEnter() {
     return "";
 }
 
+// GTA Online's arrival: from the clouds down to your character (fm_race_controler.c's SWITCH_TO_MULTI_FIRSTPART / SECONDPART).
+// Starts and ends with the screen as it finds it: any step that takes too long is skipped, never a black or stuck screen.
+static void ArriveFromSky(int ped) {
+    auto until = [](int ms, auto done) { int t0 = gta::GameTimeMs(); while (!done()) { if (gta::GameTimeMs() - t0 > ms) return false; N(N_HIDE_HUD_AND_RADAR_THIS_FRAME); gta::Wait(0); } return true; };
+    N(N_SWITCH_TO_MULTI_FIRSTPART, ped, 1 | 32, 1);
+    bool up = until(8000, [] { return NB(N<int>(N_IS_SWITCH_TO_MULTI_FIRSTPART_FINISHED)); });
+    int upState = N<int>(N_GET_PLAYER_SWITCH_STATE);
+    bool down = false;
+    if (up) {
+        gta::FadeIn(600);
+        until(900, [] { return false; });
+        N(N_SWITCH_TO_MULTI_SECONDPART, ped);
+        down = until(20000, [] { return !NB(N<int>(N_IS_PLAYER_SWITCH_IN_PROGRESS)); });
+    }
+    if (!down && NB(N<int>(N_IS_PLAYER_SWITCH_IN_PROGRESS))) N(N_STOP_PLAYER_SWITCH);
+    N(N_SET_GAMEPLAY_CAM_RELATIVE_HEADING, 0.f);
+    LOGI("session", Who(), "arrival from the sky: up %d (state %d), down %d", up, upState, down);
+}
+
 void Enter() {
     if (g_mode == Mode::You) return;
     std::string why = CanEnter();
@@ -196,15 +217,16 @@ void Enter() {
     BackupStorySaves();
 
     // ---- the profile: server first (Phase 2), local cache as fallback
-    gta::Notify("~b~Local Online~s~  Connecting to " + g_cfg.server.host + "...");
+    gta::Busy("Joining GTA Online");
     std::string status;
     sync::Begin b = sync::Start(g_char, status);
     LOGI("session", "-", "profile source: %s", status.c_str());
-    if (b == sync::Begin::Failed) { gta::Notify("~r~Local Online:~s~ " + status); return; }
+    if (b == sync::Begin::Failed) { gta::Busy(""); gta::Notify("~r~Local Online:~s~ " + status); return; }
     bool isNew = b == sync::Begin::NeedsCreator;
     if (isNew) {
         g_char = character::MakeDefault(false);
         g_char.uuid = character::NewUuid();
+        if (!g_cfg.server.playerName.empty()) g_char.name = g_cfg.server.playerName;   // the creator can change it
     }
     g_haveChar = !isNew;
     if (!sync::Online()) gta::Notify("~o~Server offline~s~ - playing from the local save; it syncs when the server is back.");
@@ -232,7 +254,7 @@ void Enter() {
     // ---- the freemode ped
     const auto &p = g_char.pos;
     int ped = CreateYouPed(g_char.female, {p.x, p.y, p.z + 1.f}, p.heading);
-    if (!ped) { gta::FadeIn(500); gta::Notify("~r~Local Online:~s~ could not create the character."); return; }
+    if (!ped) { gta::Busy(""); gta::FadeIn(500); gta::Notify("~r~Local Online:~s~ could not create the character."); return; }
     N(N_CLEAR_PLAYER_WANTED_LEVEL, gta::PlayerId());
     SwitchPlayerTo(ped);
     g_you = ped;
@@ -248,6 +270,9 @@ void Enter() {
     gta::Teleport({p.x, p.y, p.z}, p.heading);
     N(N_SET_GAMEPLAY_CAM_RELATIVE_HEADING, 0.f);
     gta::Wait(300);
+    N(N_THEFEED_FLUSH_QUEUE);   // what the mods said while loading: Online starts with a clean feed
+    if (!isNew) ArriveFromSky(ped);
+    gta::Busy("");
     gta::FadeIn(800);
 
     if (isNew) {
@@ -273,7 +298,6 @@ void Enter() {
     StopStoryRespawn();
     world_sync::Begin();
     LOGI("session", Who(), "entered YOU mode (ped %d, %s, rev %u)", g_you, g_char.female ? "female" : "male", g_char.revision);
-    gta::Notify("~b~Local Online~s~  Welcome, ~y~" + g_char.name + "~s~.  ~y~F10~s~ menu.");
 }
 
 void Exit() {
@@ -286,6 +310,7 @@ void Exit() {
     godeye::End();
     g_appearanceSent = false;
     sync::Finish(g_char);   // waits for the server's ack, then disconnects (offline: cache only)
+    gta::Busy("Loading Story Mode");
     LOGI("session", Who(), "saved (exit) server rev %u", g_char.revision);
     gta::FadeOut(600);
     int you = g_you;
@@ -319,8 +344,8 @@ void Exit() {
     g_mode = Mode::Story;
     RestoreStoryRespawn();
     gta::Wait(250);
+    gta::Busy("");
     gta::FadeIn(800);
-    gta::Notify("~b~Local Online~s~  Back to Story Mode.");
 }
 
 void EditCharacter() {
@@ -354,7 +379,7 @@ const Spot kHospitals[] = {
 // Real time, not GET_GAME_TIMER: the game clock runs in slow motion during the WASTED effect, and
 // the story restart kicks in ~8 s (real) after death, so we must resurrect well before that.
 unsigned long long g_diedAt = 0;
-constexpr unsigned kRespawnAfterMs = 3000;
+constexpr unsigned kRespawnAfterMs = 4600;   // the time Online shows WASTED
 
 bool g_tryStateOfPlay = false;            // diagnostics (try.* commands)
 unsigned long long g_finishRestartUntil = 0;   // let the game complete its paused death restart
@@ -492,6 +517,31 @@ void JobRespawnSet(float x, float y, float z, float h, int validMs) {
     g_jobRespawnUntil = validMs > 0 ? GetTickCount64() + (unsigned)validMs : 0;
 }
 
+// Online's own WASTED: the big message across the screen, with who did it
+int g_wasted = 0;
+void WastedMessage(bool on) {
+    if (!on) { if (g_wasted) N(N_SET_SCALEFORM_MOVIE_AS_NO_LONGER_NEEDED, &g_wasted); g_wasted = 0; return; }
+    unsigned long long t = GetTickCount64() - g_diedAt;
+    static unsigned long long shownFor = 0;
+    if (t < 900) return;
+    if (!g_wasted) g_wasted = N<int>(N_REQUEST_SCALEFORM_MOVIE, "MP_BIG_MESSAGE_FREEMODE");
+    if (!g_wasted || !NB(N<int>(N_HAS_SCALEFORM_MOVIE_LOADED, g_wasted))) return;
+    if (shownFor != g_diedAt) {
+        shownFor = g_diedAt;
+        std::string by = combat::KilledBy();
+        N<int>(N_BEGIN_SCALEFORM_MOVIE_METHOD, g_wasted, "SHOW_SHARD_WASTED_MP_MESSAGE");
+        bool own = NB(N<int>(N_DOES_TEXT_LABEL_EXIST, "RESPAWN_W_MP"));
+        N(N_BEGIN_TEXT_COMMAND_SCALEFORM_STRING, own ? "RESPAWN_W_MP" : "STRING");
+        if (!own) N(N_ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME, "~r~WASTED");
+        N(N_END_TEXT_COMMAND_SCALEFORM_STRING);
+        N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_TEXTURE_NAME_STRING, by.empty() ? "" : ("<C>" + by + "</C> killed you.").c_str());
+        N(N_SCALEFORM_MOVIE_METHOD_ADD_PARAM_INT, 6);
+        N(N_END_SCALEFORM_MOVIE_METHOD);
+        N(N_PLAY_SOUND_FRONTEND, -1, "MP_Impact", "WastedSounds", 1);
+    }
+    N(N_DRAW_SCALEFORM_MOVIE_FULLSCREEN, g_wasted, 255, 255, 255, 255, 0);
+}
+
 void RespawnYou() {
     int me = gta::PlayerPed();
     gta::Vec3 p = gta::Pos(me);
@@ -565,6 +615,21 @@ void SendOwnState(int me) {
     if (gta::Dead(me)) f |= proto::kFlagDead;
     if (NB(N<int>(N_IS_PED_RAGDOLL, me))) f |= proto::kFlagRagdoll;
     if (NB(N<int>(N_IS_PED_JUMPING, me))) f |= proto::kFlagJumping;
+    if (!(f & (proto::kFlagDead | proto::kFlagInVehicle))) {   // v18
+        uint8_t act = 0; bool left = false;
+        int chute = N<int>(N_GET_PED_PARACHUTE_STATE, me);
+        if (NB(N<int>(N_IS_PED_IN_COVER, me, 0))) { act = NB(N<int>(N_IS_PED_AIMING_FROM_COVER, me)) ? 0 : proto::kActCover; left = NB(N<int>(N_IS_PED_IN_COVER_FACING_LEFT, me)); }
+        else if (NB(N<int>(N_GET_IS_TASK_ACTIVE, me, 1))) { act = proto::kActLadder; left = v.z < -0.1f; }
+        else if (NB(N<int>(N_IS_PED_CLIMBING, me)) || NB(N<int>(N_IS_PED_VAULTING, me))) act = proto::kActClimb;
+        else if (NB(N<int>(N_IS_PED_JUMPING, me))) act = proto::kActJump;
+        else if (NB(N<int>(N_IS_PED_RELOADING, me))) act = proto::kActReload;
+        else if (NB(N<int>(N_IS_PED_PERFORMING_MELEE_ACTION, me))) act = proto::kActMelee;
+        else if (chute == 1 || chute == 2) act = proto::kActParachute;
+        else if (NB(N<int>(N_IS_PED_RUNNING_MOBILE_PHONE_TASK, me))) act = proto::kActPhone;
+        f |= (uint16_t)(act << 7);
+        if (left) f |= proto::kFlagActLeft;
+        if (NB(N<int>(N_GET_PED_STEALTH_MOVEMENT, me)) || NB(N<int>(N_IS_PED_DUCKING, me))) f |= proto::kFlagCrouch;
+    }
     s.flags = f;
     if (f & (proto::kFlagAiming | proto::kFlagShooting)) s.aim = combat::AimPoint();
     int hp = gta::Health(me) - 100;
@@ -625,6 +690,7 @@ void MultiplayerFrame(int me) {
     godeye::Frame(me);
     garage::Frame();
     remote::Frame();
+    creations::Frame();
     population::Frame();   // v15: shared NPCs and traffic
 }
 
@@ -707,13 +773,15 @@ void YouFrame() {
         g_char.deaths++;
         g_diedAt = GetTickCount64();
         if (sync::Online()) combat::OnLocalDeath();
+        N(N_PLAY_SOUND_FRONTEND, -1, "MP_Flash", "WastedSounds", 1);
         g_cashAtDeath = -1;
         if (StoryCharIndex() >= 0) N(N_STAT_GET_INT, CashStat(StoryCharIndex()), &g_cashAtDeath, -1);
         LOGI("session", Who(), "died (deaths %d)", g_char.deaths);
     }
     g_wasDead = dead;
     if (dead) {
-        if (GetTickCount64() - g_diedAt >= kRespawnAfterMs) { RespawnYou(); g_wasDead = false; }
+        WastedMessage(true);
+        if (GetTickCount64() - g_diedAt >= kRespawnAfterMs) { RespawnYou(); WastedMessage(false); g_wasDead = false; }
         return;
     }
 
@@ -726,8 +794,8 @@ void YouFrame() {
     else if (!dead && g_modDataDirtyAt && now - g_modDataDirtyAt > 2000) SaveNow("mod data");
     MultiplayerFrame(me);
     std::vector<hud::PlayerRow> rows{{g_cfg.server.playerName.empty() ? g_char.name : g_cfg.server.playerName, true, N<int>(N_GET_PLAYER_WANTED_LEVEL, gta::PlayerId()),
-                                      remote::MyRank(), (remote::MyFlags() & proto::kInfoPassive) != 0, me}};
-    for (const auto &r : remote::Rows()) rows.push_back({r.name, false, r.wanted, r.rank, r.passive, r.ped});
+                                      remote::MyRank(), (remote::MyFlags() & proto::kInfoPassive) != 0, me, 0, remote::OrgHud(0)}};
+    for (const auto &r : remote::Rows()) rows.push_back({r.name, false, r.wanted, r.rank, r.passive, r.ped, (int)r.netId, remote::OrgHud(r.netId)});
     hud::Frame(g_char.money, g_char.bank, rows, sync::StatusLine());
     online_ui::Frame(g_cfg.server.playerName.empty() ? g_char.name : g_cfg.server.playerName, g_char.money, g_char.bank);
     bank::Frame(me);
@@ -796,6 +864,7 @@ void MainMenu() {
     bool close = false;
     auto build = [&] {
         m.items.clear();
+        if (g_mode != Mode::You) hud::Reset();   // the story characters get their own cash display back
         if (g_mode == Mode::Story) {
             m.subtitle = "Story Mode";
             m.items.push_back({profile_store::Exists() || g_haveChar ? "Play as YOU" : "Create character (YOU)", nullptr, nullptr,
@@ -808,6 +877,8 @@ void MainMenu() {
                                sync::Online() ? "Your personal vehicles, kept on the server." : "Needs the server (offline now)."});
             m.items.push_back({"Maze Bank", nullptr, nullptr, [&] { close = true; devcmd::PushFront("bank.menu"); },
                                "Online banking: deposit your cash. Withdrawals need an ATM."});
+            if (link::Use() && link::Get().webPort)
+                m.items.push_back({"GodEye", [] { return "127.0.0.1:" + std::to_string(link::Get().webPort); }, nullptr, nullptr, "Open this address in your browser: the server's live map, for everybody who plays."});
             m.items.push_back({"Return to Story Mode", nullptr, nullptr, [&] { close = true; devcmd::PushFront("exit"); }, "Saves and switches back to the story character."});
         }
         m.items.push_back({"Close", nullptr, nullptr, [&] { close = true; }, ""});
@@ -839,6 +910,18 @@ void SetHomeRespawn(float x, float y, float z, float h, bool inside) {
 int RespawnCount() { return g_respawns; }
 
 // ---------------------------------------------------------------- public
+void UseServer(const sync::Settings &server, const std::string &cacheDir) {
+    g_cfg.server = server;
+    g_cfg.cacheDir = cacheDir;
+    profile_store::Init(cacheDir);
+    sync::Init(server);
+    economy::Init(cacheDir, {[] { return (int64_t)g_char.money; }, [] { return (int64_t)g_char.bank; },
+                             [](int64_t v) { g_char.money = v; }, [](int64_t v) { g_char.bank = v; }});
+    std::string err;
+    g_char = character::Character{};
+    g_haveChar = profile_store::Exists() && profile_store::Load(g_char, err);
+    LOGI("session", Who(), "server: %s, cache %s", server.invite ? "an invite" : server.host.c_str(), cacheDir.c_str());
+}
 void Init(const Config &cfg) {
     g_cfg = cfg;
     profile_store::Init(cfg.cacheDir);
@@ -860,18 +943,20 @@ void EnterYou() {
     // From the start screen the game may still be finishing a load switch/cutscene (seen after the
     // ScriptHookV "online" alert): wait for it instead of refusing, with the screen kept black.
     unsigned long long until = GetTickCount64() + 45000;
-    bool logged = false;
+    bool logged = false, spin = false;
     while (GetTickCount64() < until && !CanEnter().empty()) {
         if (!logged) { LOGI("session", "-", "waiting before entering YOU: %s", CanEnter().c_str()); logged = true; }
         if (!NB(N<int>(N_IS_SCREEN_FADED_OUT))) N(N_DO_SCREEN_FADE_OUT, 0);
-        gta::Text("Loading Local Online...", 0.5f, 0.47f, 0.6f, gta::kWhite, 0, 4);
+        if (!spin) { spin = true; gta::Busy("Loading Online"); }
         gta::Wait(0);
     }
+    if (spin) gta::Busy("");
     Enter();
     if (g_mode != Mode::You && NB(N<int>(N_IS_SCREEN_FADED_OUT))) gta::FadeIn(500);   // refused: never leave a black screen
 }
 
 std::string DisplayName() { return g_cfg.server.playerName.empty() ? g_char.name : g_cfg.server.playerName; }
+const character::Character *SavedCharacter() { return g_haveChar ? &g_char : nullptr; }
 std::string CharacterName() { return g_haveChar ? g_char.name : ""; }
 
 long long Money() { return g_haveChar ? g_char.money + g_char.bank : 0; }
@@ -915,6 +1000,46 @@ bool SetData(const char *key, const char *value) {
 
 // The clothes the player is wearing now become YOU's (Gori Online's apartment wardrobe): every component but the
 // face and the hair (those belong to the creator and the barber), and the props; saved and sent to the others.
+std::string GetLook() {
+    if (g_mode != Mode::You || !g_haveChar) return "";
+    char b[96];
+    const auto &h = g_char.components[character::Hair];
+    std::snprintf(b, sizeof b, "h %d %d %d %d;e %d;", h.drawable, h.texture, g_char.hairColor, g_char.hairHighlight, g_char.eyeColor);
+    std::string s = b;
+    for (int i = 0; i < character::kNumOverlays; ++i) {
+        const auto &o = g_char.overlays[i];
+        std::snprintf(b, sizeof b, "o %d %d %.2f %d %d;", i, o.index, o.opacity, o.color, o.color2); s += b;
+    }
+    for (const auto &t : g_char.tattoos) { std::snprintf(b, sizeof b, "t %u %u;", t.collection, t.overlay); s += b; }
+    return s;
+}
+bool SetLook(const char *text, bool save) {
+    if (g_mode != Mode::You || !g_haveChar || !gta::Exists(g_you) || gta::Dead(g_you)) return false;
+    if (!text) { appearance::ApplyLook(g_you, g_char); return true; }
+    character::Character c = g_char;
+    std::istringstream all(text);
+    std::string one;
+    while (std::getline(all, one, ';')) {
+        std::istringstream in(one);
+        std::string k; in >> k;
+        if (k == "h") { auto &h = c.components[character::Hair]; in >> h.drawable >> h.texture >> c.hairColor >> c.hairHighlight; }
+        else if (k == "e") in >> c.eyeColor;
+        else if (k == "o") { int i = -1; in >> i; if (i >= 0 && i < character::kNumOverlays) { auto &o = c.overlays[i]; in >> o.index >> o.opacity >> o.color >> o.color2; } }
+        else if (k == "tc") c.tattoos.clear();
+        else if (k == "t") { character::Tattoo t; in >> t.collection >> t.overlay; if (t.overlay) c.tattoos.push_back(t); }
+        else if (!k.empty()) return false;
+        if (in.fail()) return false;
+    }
+    std::vector<std::string> fixes;
+    if (!character::Validate(c, fixes)) return false;
+    if (save) {
+        g_char = c;
+        SaveNow("look");
+        g_appearanceSent = false;   // other players get the new look next frame
+    }
+    appearance::ApplyLook(g_you, c);
+    return true;
+}
 bool AdoptOutfit() {
     if (g_mode != Mode::You || !g_haveChar || !gta::Exists(g_you) || gta::Dead(g_you)) return false;
     int me = g_you;
@@ -1086,6 +1211,10 @@ bool HandleCommand(const std::string &line) {
         if (op == "stop") N(N_TERMINATE_ALL_SCRIPTS_WITH_THIS_NAME, name.c_str());
         else if (op == "start") StartScript(name.c_str(), stack);
         LOGI("devcmd", Who(), "script %s: %d thread(s)", name.c_str(), ScriptThreads(name.c_str()));
+    }
+    else if (v == "cam") {   // cam <heading from the player's> <pitch>: where the camera looks (test pictures)
+        float h = 0, p = 0;
+        if (in >> h >> p) { N(N_SET_GAMEPLAY_CAM_RELATIVE_HEADING, h); N(N_SET_GAMEPLAY_CAM_RELATIVE_PITCH, p, 1.f); }
     }
     else if (v == "tp") {
         float x, y, z;
