@@ -144,7 +144,7 @@ if __name__ == '__main__':
         ctr[i] = rot(e[4]) @ ((b[0] + b[1]) / 2) + pos[i]; rad[i] = np.linalg.norm(b[1] - b[0]) / 2
     jobs, of, small = {}, [], {}
     for n, (k, x, y, z, h, fl, m, sc) in enumerate(A):
-        if k not in 'CHINL' or (ONLY and not re.search(ONLY, names.get(m, '?'))): of.append(None); continue
+        if k not in 'CHINL' or (ONLY and 'merge' not in sys.argv and not re.search(ONLY, names.get(m, '?'))): of.append(None); continue
         c = np.array([x, y, z]); near = np.where((np.linalg.norm(ctr - c, axis=1) < rad + 1.4) & (rad > 0))[0]; inn = [i for i in near]; g = rot(-h); parts, key = [], [names.get(m, '?'), sc >= 0, round(z - fl, 2)]
         for i in inn:
             e = ents[i]; big = e[0].startswith('islaneon') and rad[i] > 40
@@ -160,18 +160,19 @@ if __name__ == '__main__':
         if key not in jobs: nm = names.get(m, '?'); jobs[key] = (key, np.concatenate(parts).astype(np.float32), fl - z, bool(re.search(SOFT, nm)), ('desk',) if sc >= 0 else ('bar', 'sit') if k == 'H' else ('lounge',) if k == 'L' else ('sit',))
     print(f'{len(A)} acts, {len(jobs)} different places, {time.time() - t0:.0f} s'); res = {}
     if 'jobs' in sys.argv: import pickle; pickle.dump(jobs, open(R + '/debug/seatjobs.pkl', 'wb')); sys.exit()
+    if 'merge' in sys.argv:      # the places of the last run that have not changed keep their fits (but for only=)
+        import pickle; res = {k: r for k, r in pickle.load(open(f'{R}/{OUT}/seatfit.pkl', 'rb'))[2].items() if k in jobs and not (ONLY and re.search(ONLY, k[0]))}; jobs = {k: j for k, j in jobs.items() if k not in res}; ONLY = None; print(f'{len(jobs)} to fit')
     with ProcessPoolExecutor(int(os.environ.get('JOBS', 13))) as ex:
         if 'pick' in sys.argv: jobs = {}
         for k, r in ex.map(work, jobs.values(), chunksize=4): res[k] = r
     print(f'fitted, {time.time() - t0:.0f} s'); import pickle
     if 'draw' in sys.argv: pickle.dump(jobs, open(R + '/debug/seatjobs.pkl', 'wb'))
     if 'pick' in sys.argv: A, of, res, names = pickle.load(open(f'{R}/{OUT}/seatfit.pkl', 'rb'))      # only the choice again
-    if 'merge' in sys.argv: o = pickle.load(open(f'{R}/{OUT}/seatfit.pkl', 'rb')); A, of, res, ONLY = o[0], o[1], {**o[2], **res}, None      # with only=: the others stay as they were
     pickle.dump((A, of, res, names), open(f'{R}/{OUT}/seatfit.pkl', 'wb')); by = collections.defaultdict(list)
     for k, r in res.items(): by[k[0], k[1]].append((k, r))
     # what goes to the plugin: for every act up to six poses that fit, the best first (when none does, the least bad one)
     def pick(r, sex, bar=False):
-        q = sorted((a for a in r or [] if a[1] == sex), key=lambda a: a[9]); good = [a for a in q if a[5] <= .012 and a[7] <= .03]; best = [a for a in good if a[10] < .05] or good
+        q = sorted((a for a in r or [] if a[1] == sex), key=lambda a: a[9]); good = [a for a in q if a[5] <= .012 and a[7] <= (.045 if POSES[a[0]]['use'] == 'desk' else .03)]; best = [a for a in good if a[10] < .05] or good
         if best and POSES[best[0][0]]['use'] == 'desk': m = min(a[10] for a in best); best = sorted((a for a in best if a[10] < m + .04), key=lambda a: a[10])      # the hands nearest to the keys
         if bar: best = [a for a in best if not re.search('elbow.*knee|club_b', POSES[a[0]]['name'])] or best      # nobody hunches at a counter
         return (best or q[:1])[:6], bool(good)

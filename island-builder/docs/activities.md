@@ -27,7 +27,7 @@ drawn without physics and are no "objects"); or in the flats, which have styles,
    person sits down behind a short fade). `only=<regex>` tries some models, `draw` keeps the jobs for `debug/seatdraw.py`.
 3. The order of `seatfit.h` is that of `acts_data.h`: run it again after every build that moves furniture. Its list of "nothing fits" is furniture standing too close.
 - Office and clubhouse scenes look along the scene's -Y and have ENTER/EXIT; the chairs', bars', loungers' (`amb@prop_human_seat_*`) look along +Y and have only loops.
-- At a desk the hands go to the keyboard (or laptop) of the scene: only the poses that come nearest to it are kept. `pick` chooses again from the last run; `only=<regex> merge` fits some models again.
+- At a desk the hands go to the keyboard (or laptop) of the scene: only the poses that come nearest to it are kept. `pick` chooses again from the last run; `merge` fits only the places that changed since then (the quick way after moving furniture; with `only=<regex>` those models again too).
 - Poses whose forearms would rest on the air (made for armrests) are left out where another one fits; the lounger's comes in three tilts for design daybeds.
 - `gafit <n> <k> [side]` (plugin command) sits the player on the n-th nearest different seat in its k-th pose and frames it: the quickest look at the fits.
 - Desks use GTA Online's boss and laptop scenes, bar stools the bar's.

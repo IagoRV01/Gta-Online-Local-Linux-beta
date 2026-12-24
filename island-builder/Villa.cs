@@ -925,11 +925,11 @@ static partial class Build
         const double F2 = VF2, H2 = VH2, W = 4.08, E = 11.02, S = VT; double dx = 7.8, dy = 3.0;
         h.Set("apa_mp_h_acc_rugwooll_04", dx, 3.9, F2 + .003, 90);
         h.Set("m25_2_prop_m52_desk_01a", dx, dy, F2 + .012, 0, .8);
-        h.Set("ex_prop_offchair_exec_01", dx, dy - 1.15, F2, 180, .5);
+        h.Set("ex_prop_offchair_exec_01", dx, dy - .95, F2, 180, .5);      // the hands reach the keyboard from here
         double t = F2 + .83;
         h.Set("sf_prop_sf_monitor_b_02a", dx + .1, dy + .25, t, 0);
-        h.Set("prop_keyboard_01a", dx + .1, dy - .2, t, 0);
-        h.Set("prop_mouse_01", dx + .5, dy - .2, t, 0);
+        h.Set("prop_keyboard_01a", dx, dy - .3, t, 0);
+        h.Set("prop_mouse_01", dx + .5, dy - .3, t, 0);
         h.Set("apa_mp_h_lit_lamptable_21", dx - 1.06, dy + .2, t);
         h.Set("m26_1_prop_m61_art_horse_01a", dx + 1.05, dy + .2, t, 180);
         h.Set("m25_2_int_01_off_books_001", dx - .56, dy - .18, t, 180);
