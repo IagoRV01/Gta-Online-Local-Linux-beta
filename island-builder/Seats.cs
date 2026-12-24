@@ -28,7 +28,7 @@ static partial class Build
         ["prop_bench_01a"] = Row(-.1, .42, -.62, 0, .62), ["prop_bench_09"] = Row(-.1, .25, -.8, 0, .8), ["prop_chair_04a"] = Row(-.05, .44, 0), ["prop_chair_08"] = Row(-.05, -.07, 0),
         ["prop_table_03_chr"] = Row(-.02, .45, 0), 
         ["prop_patio_lounger1"] = new[] { new UseSpot('L', 0, 0, .38) }, ["prop_patio_lounger_2"] = new[] { new UseSpot('L', 0, 0, .27) }, ["prop_patio_lounger_3"] = new[] { new UseSpot('L', 0, 0, .34) },
-        ["apa_mp_h_stn_sofa_daybed_01"] = new[] { new UseSpot('C', 0, .15, .44) }, ["apa_mp_h_stn_sofa_daybed_02"] = new[] { new UseSpot('C', 0, .15, .46) },
+        ["apa_mp_h_stn_sofa_daybed_01"] = new[] { new UseSpot('L', 0, .15, .44) }, ["apa_mp_h_stn_sofa_daybed_02"] = new[] { new UseSpot('L', 0, .15, .46) },
         ["islaneon_cabana"] = new[] { new UseSpot('Y', -.55, 0, .56), new UseSpot('Y', .55, 0, .56) },
         ["apa_mp_h_bathtub_01"] = new[] { new UseSpot('A', 0, 0, .17) }, ["dnxprops_furniture_bathtub02_a"] = new[] { new UseSpot('A', 0, 0, .17) }, ["dnxprops_furniture_bathtub01_a"] = new[] { new UseSpot('A', 0, 0, .17) },
         ["prop_toilet_01"] = new[] { new UseSpot('I', 0, -.08, .42) }, ["dnxprops_furniture_toilet01_a"] = new[] { new UseSpot('I', 0, -.1, .48) },
@@ -122,8 +122,8 @@ static partial class Build
                 o[best] = b with { Screen = i };
             }
         }
-        // the island and the mansion, then every flat, office and floor where it stands
-        Place(Ents.Where(e => Math.Abs(e.x - WX) < 760 && Math.Abs(e.y - WY) < 760 || Math.Abs(e.x - WX - GIX) < 80 && Math.Abs(e.y - WY - GIY) < 80).Select(e => (e.arch, e.x, e.y, e.z, e.yaw)).ToList());
+        // the island and the mansion, the squares in the city, then every flat, office and floor where it stands
+        Place(Ents.Select(e => (e.arch, e.x, e.y, e.z, e.yaw)).ToList());
         foreach (var pl in Placements) if (Mlos.FirstOrDefault(m => m.Name == pl.Arch) is Mlo m) { double r = pl.Yaw * Math.PI / 180, c = Math.Cos(r), s = Math.Sin(r); Place(m.Ents.Select(e => (e.Arch, pl.X + e.X * c - e.Y * s, pl.Y + e.X * s + e.Y * c, pl.Z + e.Z, e.Yaw + pl.Yaw)).ToList()); }
         screens = scr; return o;
     }

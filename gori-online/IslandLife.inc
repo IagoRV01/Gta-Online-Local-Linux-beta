@@ -192,12 +192,13 @@ static bool IslSeatOk(int kind, int hour, bool rain) {
 static float g_sitUp[7] = {0.f, 0.f, 0.1f, 0.f, 0.f, 0.f, 0.f};      // the scenario's origin over the seat (`gaprobe`)
 // the floor under a seat (acts_data.h has it: same furniture, same place)
 static float IslFloor(const IslSeat &s) { static std::map<int, float> known; int i = (int)(&s - ISL_SEATS); auto k = known.find(i); if (k != known.end()) return k->second; float b = .35f, f = s.z - .47f; for (const GAct &a : GACTS) if (std::fabs(a.z - s.z) < .4f && std::hypot(a.x - s.x, a.y - s.y) < b) { b = std::hypot(a.x - s.x, a.y - s.y); f = a.fl; } return known[i] = f; }
-static void SeatScene(int ped, float x, float y, float z, float fl, float look);      // Activities.inc
+static bool SeatPed(int ped, float x, float y, float z, float r);      // Activities.inc
 static void IslSit(int ped, const IslSeat &s) {      // z = the seat itself (Seats.cs); for towels, telescopes and stalls the prop's origin
     static const char *SUN[] = {"WORLD_HUMAN_SUNBATHE", "WORLD_HUMAN_SUNBATHE_BACK"};
     float a = s.h / 57.2958f, fx = std::sin(a), fy = -std::cos(a), z = s.kind == IS_BENCH ? std::max(s.z, IslFloor(s) + 0.48f) + g_sitUp[s.kind] : s.z + g_sitUp[s.kind];      // low seats: the shoes on the ground, not in it
            // f: the furniture's front (-Y of the model)
     float h = s.h + 180.f;
+    if (s.kind == IS_LOUNGER && SeatPed(ped, s.x, s.y, s.z, 0.4f)) return;
     if (s.kind == IS_LOUNGER && NB(N<int>(N_DOES_SCENARIO_EXIST_IN_AREA, s.x, s.y, s.z + 0.3f, 0.9f, 1))) { N(N_TASK_USE_NEAREST_SCENARIO_TO_COORD_WARP, ped, s.x, s.y, s.z + 0.3f, 1.2f, -1); return; }   // the sunbed's own place
     switch (s.kind) {
     case IS_TOWEL: N(N_TASK_START_SCENARIO_AT_POSITION, ped, SUN[Rand(2)], s.x, s.y, z, s.h, 0, 0, 1); break;
@@ -205,8 +206,7 @@ static void IslSit(int ped, const IslSeat &s) {      // z = the seat itself (Sea
     case IS_TELESCOPE: N(N_TASK_START_SCENARIO_AT_POSITION, ped, "WORLD_HUMAN_BINOCULARS", s.x - fx * 0.7f, s.y - fy * 0.7f, s.z + 0.12f, h + 180.f, 0, 0, 1); break;
     case IS_STALL: N(N_TASK_START_SCENARIO_AT_POSITION, ped, "WORLD_HUMAN_STAND_IMPATIENT", s.x - fx * 1.1f, s.y - fy * 1.1f, s.z + 1.f, s.h + 180.f, 0, 0, 1); break;
     // the chair and bar scenarios never start on furniture that is not the game's own: people stood in their stools, shoes under the floor
-    case IS_STOOL: case IS_CHAIR: SeatScene(ped, s.x, s.y, s.z, IslFloor(s), h); break;
-    default: N(N_TASK_START_SCENARIO_AT_POSITION, ped, "PROP_HUMAN_SEAT_BENCH", s.x, s.y, z, h, 0, 1, 1); break;
+    default: if (SeatPed(ped, s.x, s.y, s.z, 0.4f)) break; N(N_TASK_START_SCENARIO_AT_POSITION, ped, "PROP_HUMAN_SEAT_BENCH", s.x, s.y, z, h, 0, 1, 1); break;
     }
 }
 static int IslMakePed(uint32_t m, const Vec3 &p, float h) {

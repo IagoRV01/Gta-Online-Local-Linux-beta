@@ -17,12 +17,27 @@ A prop's front is not always its -Y: check it on the mesh before adding a `UseSp
 The prompt shows only if the thing is there (`GaThere`): its model found as an object; or on the island, the map pack loaded (beds and cabanas are
 drawn without physics and are no "objects"); or in the flats, which have styles, something solid at the height of the seat.
 
-## Seats
-- Chairs and sofas play GTA Online's seating scenes (`ANIM@AMB@OFFICE@SEATING...`, `...CLUBHOUSE@SEATING...`; ENTER, BASE, IDLE_A-C, EXIT).
-  Measured with `gaprobe`: the origin is on the floor under the seat, the person looks along the scene's -Y (so scene heading = `h` + 180),
-  pelvis 0.59 over the origin and 0.06-0.19 in front of it, ankles 0.10 over it.
-- `PROP_HUMAN_SEAT_BENCH`: the body rests 0.5 over the ground whatever the seat's height. On a lower seat the origin goes to floor + 0.5,
-  otherwise the shoes sink into the ground.
+## Seats: nobody goes through anything
+`scripts/seatfit.py` decides how each seat is sat on; the plugin only plays it (`SeatFit`, `SeatPed` in Activities.inc).
+1. `gabones` (plugin command, run as Michael, then `fmodel m`, then `fmodel f`) logs every bone of every seated pose of the game along its clips; keep the
+   `BONES` lines of GoriOnline.log as `debug/bones.txt`.
+2. `sh b.sh preview`, then `python scripts/seatfit.py` (2-3 min). For every line of GACTS (chairs, stools, toilets, piano, loungers) it builds a distance
+   field out of the seat and all that stands round it, tries each pose with the body as balls along its bones, moved a few centimetres each way, and writes the
+   ones that fit to `out_prev/seatfit.h` (copy it to GoriOnlineNative): pose, place of the scene's origin, and whether the way in is free (else the
+   person sits down behind a short fade). `only=<regex>` tries some models, `draw` keeps the jobs for `debug/seatdraw.py`.
+3. The order of `seatfit.h` is that of `acts_data.h`: run it again after every build that moves furniture. Its list of "nothing fits" is furniture standing too close.
+- Office and clubhouse scenes look along the scene's -Y and have ENTER/EXIT; the chairs', bars', loungers' (`amb@prop_human_seat_*`) look along +Y and have only loops.
+- At a desk the hands go to the keyboard (or laptop) of the scene: only the poses that come nearest to it are kept. `pick` chooses again from the last run; `only=<regex> merge` fits some models again.
+- Poses whose forearms would rest on the air (made for armrests) are left out where another one fits; the lounger's comes in three tilts for design daybeds.
+- `gafit <n> <k> [side]` (plugin command) sits the player on the n-th nearest different seat in its k-th pose and frames it: the quickest look at the fits.
+- Desks use GTA Online's boss and laptop scenes, bar stools the bar's.
+
+## Fireplace
+`Fireplace.cs`: the one of the Eclipse Towers penthouses. `scripts/fireplace.py` cuts its hood and hearth out of the apartment's shell (Rockstar's geometry: into
+`rockstar/fireplace`, never committed) and copies grate, logs and pane, whose lights flicker on their own. `FirePieces(x, y, z, yaw, low)` gives the pieces; its left side
+(seen from the room) is open at the back and needs a wall 0.72 m deep against it. The flames are `scr_mp_house/scr_mp_int_fireplace_sml` (`FiresTick`, three along the logs, places in `fires_data.h`).
+
+## More
 - Effects: a handle of 0 means the effect is not in that asset. The shower's (`ent_amb_shower`, `ent_amb_shower_steam`) are in `scr_mp_house`, not `core`.
 - Showers and baths take the clothes off (`ShowerStrip`/`ShowerDress` in AptActs.inc) and put the same ones back on.
 - Sitting against a wall: `GaLook` turns the camera to the side with room.

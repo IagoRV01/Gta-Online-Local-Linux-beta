@@ -616,30 +616,24 @@ static partial class Build
     // ---- living room: fireplace and television, a sofa for the family, the sea on two sides
     static void VillaLiving(Kit f, HouseKit h)
     {
-        const double Y = 6.58, H1 = VH1, cx = -11.2;
-        f.Box("marbled", cx - 2.9, Y, 0, cx + 2.9, Y + .42, H1, "NEW", true);
-        f.Box("veneer", cx - 2.9, Y + .42, .18, cx + 2.9, Y + .72, .3, "NEWTB");
-        f.CBox(cx - 2.9, Y + .42, 0, cx + 2.9, Y + .72, .3, M_WOOD);
-        f.Box("black", cx - 2, Y + .42, .5, cx + 2, Y + .43, .86, "N");
-        f.Box("brass", cx - 2.04, Y + .42, .46, cx + 2.04, Y + .44, .5, "NEWT");
-        f.Box("brass", cx - 2.04, Y + .42, .86, cx + 2.04, Y + .44, .9, "NEWB");
-        for (int i = 0; i < 62; i++)
-        {
-            double x = cx - 1.85 + i * .0606, t = .07 + .2 * Math.Pow(Math.Abs(Math.Sin(i * 1.7) * Math.Cos(i * .61)), 1.3);
-            f.Quad4("lit_amber", (x + .034, Y + .44, .51), (x - .034, Y + .44, .51), (x - .005, Y + .44, .51 + t), (x + .003, Y + .44, .51 + t), false,
-                f.M);
-        }
-        f.InLamp(cx, Y + 1.35, .85, 4.5, 6, "amber");
-        h.Against("m25_2_prop_m52_mansiontv", 'S', Y + .42, cx, 1.2);
-        h.Set("m25_2_int_01_vase_01", cx - 2.5, Y + .57, .3);
-        h.Set("m25_2_int_01_vase_009", cx - 2.2, Y + .57, .3);
-        h.Set("m26_1_prop_m61_art_horse_01a", cx + 2.4, Y + .57, .3, 180);
+        const double Y = 6.58, H1 = VH1, cx = -10.8, D = .72, fx = -14.6;      // the fireplace of GTA Online's penthouses by the west window, the television's marble wall beside it
+        foreach (var p in FirePieces(fx, Y, 0, 90, false)) f.Prop(p.arch, p.x, p.y, p.z + (p.z == 0 ? 0 : .006), 90, 60);
+        f.CBox(fx - 1.27, Y, 0, fx + 1.29, Y + 1.3, .67, M_CONCRETE); f.CBox(fx - 1.27, Y, .67, fx + 1.29, Y + .32, H1, M_CONCRETE); f.CBox(fx - 1.27, Y, 1.5, fx + 1.29, Y + 1.2, 2.4, M_CONCRETE); f.CBox(fx + 1, Y, .67, fx + 1.29, Y + 1.2, 1.5, M_CONCRETE);
+        f.CBox(fx - 1.1, Y + 1.05, .67, fx + 1, Y + 1.1, 1.5, M_CONCRETE);      // the pane
+        f.Box("marbled", fx + 1.28, Y, 0, cx + 2.5, Y + D, H1, "NEW", true);
+        f.Box("marbled", fx + .6, Y, 2.3, fx + 1.28, Y + D, H1, "N");      // the hood is narrower above: the wall goes on behind
+        f.Box("veneer", fx + 1.3, Y + D, .18, cx + 2.5, Y + D + .3, .3, "NEWTB");
+        f.CBox(fx + 1.3, Y + D, 0, cx + 2.5, Y + D + .3, .3, M_WOOD);
+        h.Against("m25_2_prop_m52_mansiontv", 'S', Y + D, cx, 1.2);
+        h.Set("m25_2_int_01_vase_01", cx - 2.1, Y + D + .15, .3);
+        h.Set("m25_2_int_01_vase_009", cx - 1.8, Y + D + .15, .3);
+        h.Set("m26_1_prop_m61_art_horse_01a", cx + 2.1, Y + D + .15, .3, 180);
         h.Set("m25_2_int_01_rug_01", cx, 10.9, .004);
         h.Set("m25_2_prop_m52_c_sofa_01", cx, 12.35, 0, 0, .42);
         h.Set("m25_2_int_01_l_liv_table_01", cx + .35, 10.15, .02, 0, .45);
         h.Set("m25_2_int_01_off_books_001", cx + .7, 10.4, .5, 20);
         h.Set("m25_2_prop_m52_bowl_ceramic_01", cx - .05, 9.9, .5);
-        h.Set("m25_2_prop_m52_armchair_01", cx - 2.95, 9.7, .02, 75, .42);
+        h.Set("m25_2_prop_m52_armchair_01", cx - 2.8, 9.9, .02, 75, .42);
         h.Set("m25_2_prop_m52_armchair_01", cx + 3.4, 9.7, .02, -75, .42);
         h.Set("m25_2_prop_m52_table_round_01a", cx + 3.6, 10.7, .02, 0, .6);
         h.Set("m25_2_int_01_vase_018", cx + 3.6, 10.7, .64);
@@ -651,7 +645,7 @@ static partial class Build
         h.Set("m25_2_prop_m52_planter_low", -15.35, 14.65, 0, 0, .7);
         h.Set("m25_2_prop_m52_art_dog_01a", -5.1, 14.6, 0, 200, .8);
         // by the west window, a corner to read
-        h.Set("apa_mp_h_stn_sofa_daybed_02", -15.4, 9.2, 0, 60, .5);
+        h.Set("apa_mp_h_stn_sofa_daybed_02", -15.3, 10.3, 0, 60, .5);
         h.Against("apa_mp_h_acc_artwalll_02", 'S', Y, -4.75 - .12, 40);
         h.Tray("slat", cx - 3.4, 8.2, cx + 3.4, 13.4, H1);
         foreach (var (x, y, on) in new[] { (-14.0, 9.3, true), (-11.2, 9.3, false), (-8.4, 9.3, true), (-14.0, 12.4, true), (-11.2, 12.4, false),

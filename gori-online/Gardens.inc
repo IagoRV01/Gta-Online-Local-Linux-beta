@@ -70,10 +70,10 @@ static void GardensTick() {
     N(N_SET_PED_RANDOM_COMPONENT_VARIATION, ped, 0);
     N(N_SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, ped, 0);
     switch (kind) {
-    case 0: N(N_TASK_START_SCENARIO_AT_POSITION, ped, "PROP_HUMAN_SEAT_BENCH", x, y, z + 0.5f, h, 0, 1, 1); break;
-    case 1: N(N_TASK_START_SCENARIO_AT_POSITION, ped, Rand(2) ? "WORLD_HUMAN_SUNBATHE_BACK" : "PROP_HUMAN_SEAT_SUNLOUNGER", x, y, z + 0.45f, h, 0, 1, 1); break;
+    case 0: if (!SeatPed(ped, x, y, z + 0.45f, 0.7f)) N(N_TASK_START_SCENARIO_AT_POSITION, ped, "PROP_HUMAN_SEAT_BENCH", x, y, z + 0.5f, h, 0, 1, 1); break;
+    case 1: if (!SeatPed(ped, x, y, z + 0.4f, 0.7f)) N(N_TASK_START_SCENARIO_AT_POSITION, ped, Rand(2) ? "WORLD_HUMAN_SUNBATHE_BACK" : "PROP_HUMAN_SEAT_SUNLOUNGER", x, y, z + 0.45f, h, 0, 1, 1); break;
     case 2: N(N_TASK_WANDER_IN_AREA, ped, x, y, z, 5.f, 2.f, 3.f); break;              // in the water: swims about
-    case 3: N(N_TASK_START_SCENARIO_AT_POSITION, ped, "PROP_HUMAN_SEAT_BENCH", x, y, z + 0.5f, h, 0, 1, 1); break;
+    case 3: if (!SeatPed(ped, x, y, z + 0.45f, 0.7f)) N(N_TASK_START_SCENARIO_AT_POSITION, ped, "PROP_HUMAN_SEAT_BENCH", x, y, z + 0.5f, h, 0, 1, 1); break;
     case 4: N(N_TASK_START_SCENARIO_AT_POSITION, ped, "WORLD_HUMAN_JOG_STANDING", x, y, z + 0.5f, h, 0, 0, 1); break;
     case 5: N(N_TASK_START_SCENARIO_AT_POSITION, ped, "WORLD_HUMAN_YOGA", x, y, z + 0.5f, h, 0, 0, 1); break;
     case 6:

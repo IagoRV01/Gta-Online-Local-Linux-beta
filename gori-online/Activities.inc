@@ -41,32 +41,31 @@ enum { GS_NONE, GS_WALK, GS_ENTER, GS_ON, GS_EXIT };
 static struct { int i = -1, step = GS_NONE, scene = 0, until = 0, pose = 0, idle = 0, prop = 0, tv = 0; bool direct = false, wet = false; int look = 0; Vec3 from{}; float fromH = 0; std::string dict; int fx[4] = {0, 0, 0, 0}; } g_ga;
 static void PoolGame(const GAct &a); static bool PoolGameTick(); static void PoolGameEnd(); static bool ComputerOpen(int screen); static bool ComputerOn(); static void ComputerClose(); static void BrWarm();
 static bool GaBusy() { return g_ga.i >= 0; }
+static float g_fireUp = 0.08f, g_fireK = 1.4f;
 static bool g_villaBusy() { return GaBusy() || g_act >= 0; }
 static const char *GaPrompt(char k) {
     switch (k) { case 'C': case 'H': return "sit down"; case 'L': case 'Y': return "lie down"; case 'B': return "go to bed"; case 'A': return "have a bath"; case 'I': return "use the toilet"; case 'G': return "run"; case 'Q': return "use the weight bench"; case 'R': return "lift weights";
         case 'N': return "play the piano"; case 'E': return "look through the telescope"; case 'X': return "play pool"; case 'K': return "have a coffee"; case 'J': return "drink green juice"; case 'S': return "take a shower"; default: return "have a drink"; }
 }
 static float GaRange(char k) { return k == 'X' ? 2.3f : k == 'B' ? 1.8f : k == 'L' || k == 'Y' ? 1.25f : k == 'A' ? 1.5f : k == 'G' || k == 'Q' || k == 'S' ? 1.2f : k == 'C' || k == 'H' || k == 'I' ? 0.95f : 0.9f; }
-// where the pelvis is over a scene's or a scenario's origin (measured with `gaprobe`): the seat goes there, whatever its height
-struct SeatDict { const char *m, *f; float up, fwd; };
-static SeatDict SEAT_POSES[] = {
-    {"ANIM@AMB@OFFICE@SEATING@MALE@VAR_A@BASE@", "ANIM@AMB@OFFICE@SEATING@FEMALE@VAR_A@BASE@", 0.49f, -0.09f}, {"ANIM@AMB@OFFICE@SEATING@MALE@VAR_B@BASE@", "ANIM@AMB@OFFICE@SEATING@FEMALE@VAR_B@BASE@", 0.49f, -0.08f},
-    {"ANIM@AMB@OFFICE@SEATING@MALE@VAR_C@BASE@", "ANIM@AMB@OFFICE@SEATING@FEMALE@VAR_C@BASE@", 0.49f, -0.06f}, {"ANIM@AMB@OFFICE@SEATING@MALE@VAR_D@BASE@", "ANIM@AMB@OFFICE@SEATING@FEMALE@VAR_D@BASE@", 0.49f, -0.12f},
-    {"ANIM@AMB@CLUBHOUSE@SEATING@MALE@VAR_A@BASE@", "ANIM@AMB@CLUBHOUSE@SEATING@FEMALE@VAR_A@BASE@", 0.45f, -0.13f}, {"ANIM@AMB@CLUBHOUSE@SEATING@MALE@VAR_B@BASE@", "ANIM@AMB@CLUBHOUSE@SEATING@FEMALE@VAR_B@BASE@", 0.45f, -0.19f},
-};
-static const int NSEATPOSE = ISL_CNT(SEAT_POSES);
 static bool GaClear(const Vec3 &a, const Vec3 &b, int skip, int opt = 7) {      // nothing solid between the two (a table, an armrest of the next seat)
     int hit = 0, ent = 0; Vec3 p{}, n{}; int t = N<int>(N_START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE, a.x, a.y, a.z, b.x, b.y, b.z, 1 | 16, skip, opt); N<int>(N_GET_SHAPE_TEST_RESULT, t, &hit, &p, &n, &ent); return !hit;
 }
-// the scenes' origin is on the floor under the seat and the person looks along its -Y; the feet never go more than a hand's breadth under the floor
 static float g_gymUp = 0.5f, g_gymFwd = 0.f, g_gymTurn = 0.f;
-static float g_gaFwd = -0.06f, g_gaUp = 0.f, g_bathUp = -0.45f, g_bathFwd = 0.f, g_bathTurn = 180.f;      // `gatune`
-static float GaTurn(float h) { return std::fmod(h + 180.f, 360.f); }
-static Vec3 GaOrigin(const GAct &a, const SeatDict &d) { return ActAhead(V3(a.x, a.y, std::max(a.z - d.up, a.fl - 0.04f) + g_gaUp), a.h, d.fwd + g_gaFwd - (a.z - a.fl < 0.47f ? 0.07f : 0.f)); }      // a sofa: well back into it
-// an islander on a chair or a stool: the same scenes, for good
-static void SeatScene(int ped, float x, float y, float z, float fl, float look) {
-    GAct a{'C', x, y, z, std::fmod(look, 360.f), fl, 0, -1}; const SeatDict &d = SEAT_POSES[z - fl > 0.6f ? Rand(4) : Rand(6)]; const char *n = NB(N<int>(N_IS_PED_MALE, ped)) ? d.m : d.f; if (!LoadAnimDict(n)) return; Vec3 o = GaOrigin(a, d);
-    int s = N<int>(N_CREATE_SYNCHRONIZED_SCENE, o.x, o.y, o.z, 0.f, 0.f, GaTurn(a.h), 2); N(N_SET_SYNCHRONIZED_SCENE_LOOPED, s, 1); N(N_TASK_SYNCHRONIZED_SCENE, ped, s, n, "BASE", 1000.f, -4.f, 13, 16, 1000.f, 0);
+static float g_bathUp = -0.45f, g_bathFwd = 0.f, g_bathTurn = 180.f;
+// How one sits (seatfit.h, scripts/seatfit.py): every seat has its own list of the game's poses, each with the place of its scene, found by trying the
+// bodies' bones against the meshes of the seat and of what stands round it: nobody's arm goes through an armrest, nobody's legs through a table.
+static int SeatFits(int act, bool f) { return act < 0 || act >= ISL_CNT(SEAT_FIT_OF) ? 0 : SEAT_FIT_OF[act].n[f]; }
+static const short *SeatFit(int act, bool f, int k) { return SEAT_FITS[SEAT_FIT_OF[act].at[f] + k % SeatFits(act, f)]; }
+static const SeatPose &FitPose(const short *q) { return SEAT_POSES[q[0] & 127]; }
+static Vec3 FitOrigin(const GAct &a, const short *q) { float c = std::cos(a.h / 57.2958f), s = std::sin(a.h / 57.2958f), x = q[1] / 1000.f, y = q[2] / 1000.f; return V3(a.x + x * c - y * s, a.y + x * s + y * c, a.z + q[3] / 1000.f); }
+static float FitTurn(const GAct &a, const short *q) { return std::fmod(a.h + FitPose(q).turn, 360.f); }
+// the seat at a place: of the several of a sofa the nearest one
+static int SeatAt(float x, float y, float z, float r) { int best = -1; float bd = r * r; for (int i = 0; i < ISL_CNT(GACTS); ++i) { const GAct &a = GACTS[i]; float dx = a.x - x, dy = a.y - y; if (std::fabs(dx) > r || std::fabs(dy) > r || std::fabs(a.z - z) > 0.7f || !SeatFits(i, false)) continue; float d = dx * dx + dy * dy; if (d < bd) { bd = d; best = i; } } return best; }
+// anybody on a seat, for good: true when there is one there
+static bool SeatPed(int ped, float x, float y, float z, float r = 0.6f) {
+    int i = SeatAt(x, y, z, r); if (i < 0) return false; bool f = !NB(N<int>(N_IS_PED_MALE, ped)); if (!SeatFits(i, f)) return false; const GAct &a = GACTS[i]; const short *q = SeatFit(i, f, Rand(SeatFits(i, f))); const SeatPose &p = FitPose(q); const char *n = f ? p.f : p.m; if (!LoadAnimDict(n)) return false; Vec3 o = FitOrigin(a, q);
+    int s = N<int>(N_CREATE_SYNCHRONIZED_SCENE, o.x, o.y, o.z, p.tilt, 0.f, FitTurn(a, q), 2); N(N_SET_SYNCHRONIZED_SCENE_LOOPED, s, 1); N(N_TASK_SYNCHRONIZED_SCENE, ped, s, n, p.base, 1000.f, -4.f, 13, 16, 1000.f, 0); return true;
 }
 // a still camera for what happens in tight rooms: of eight sides the one with the most free air
 static void GaCam(const Vec3 &t, float h, float up, float fov = 50.f) {
@@ -76,8 +75,8 @@ static void GaCam(const Vec3 &t, float h, float up, float fov = 50.f) {
     }
     ActCam(at, t, fov);
 }
-static void GaScene(const Vec3 &o, float h, const char *dict, const char *clip, bool loop, float in = 4.f) {
-    int s = N<int>(N_CREATE_SYNCHRONIZED_SCENE, o.x, o.y, o.z, 0.f, 0.f, h, 2); N(N_SET_SYNCHRONIZED_SCENE_LOOPED, s, loop ? 1 : 0); N(N_SET_SYNCHRONIZED_SCENE_HOLD_LAST_FRAME, s, 1);
+static void GaScene(const Vec3 &o, float h, const char *dict, const char *clip, bool loop, float in = 4.f, float tilt = 0.f) {
+    int s = N<int>(N_CREATE_SYNCHRONIZED_SCENE, o.x, o.y, o.z, tilt, 0.f, h, 2); N(N_SET_SYNCHRONIZED_SCENE_LOOPED, s, loop ? 1 : 0); N(N_SET_SYNCHRONIZED_SCENE_HOLD_LAST_FRAME, s, 1);
     N(N_TASK_SYNCHRONIZED_SCENE, Me(), s, dict, clip, in, -4.f, 13, 16, 1000.f, 0); g_ga.scene = s;
 }
 static bool GaSceneDone(float at = 0.97f) { return !NB(N<int>(N_IS_SYNCHRONIZED_SCENE_RUNNING, g_ga.scene)) || N<float>(N_GET_SYNCHRONIZED_SCENE_PHASE, g_ga.scene) >= at; }
@@ -107,22 +106,21 @@ static void GaLook() {
     N(N_SET_GAMEPLAY_CAM_RELATIVE_HEADING, std::remainder(at + 180.f - N<float>(N_GET_ENTITY_HEADING, me), 360.f)); N(N_SET_GAMEPLAY_CAM_RELATIVE_PITCH, -8.f, 1.f); Log("seat: camera moved to the free side");
 }
 static bool GaSeat(char k) { return k == 'C' || k == 'H'; }
-static void GaSit(bool enter) {      // onto the seat in the chosen pose
-    const GAct &a = GACTS[g_ga.i]; const SeatDict &d = SEAT_POSES[g_ga.pose]; g_ga.dict = IsFemale() ? d.f : d.m; if (!LoadAnimDict(g_ga.dict.c_str())) { Log("seat: no %s", g_ga.dict.c_str()); GaEnd(false); return; }
-    GaScene(GaOrigin(a, d), GaTurn(a.h), g_ga.dict.c_str(), enter ? "ENTER" : "BASE", !enter, enter ? 2.f : 3.f); g_ga.step = enter ? GS_ENTER : GS_ON; if (!enter && !g_ga.look) g_ga.look = Now() + 500; g_ga.idle = Now() + 12000 + Rand(9000);
+static void GaSit(bool enter) {      // onto the seat in the chosen pose: the way in, or the still loop
+    const GAct &a = GACTS[g_ga.i]; bool f = IsFemale(); if (!SeatFits(g_ga.i, f)) { GaEnd(false); return; } const short *q = SeatFit(g_ga.i, f, g_ga.pose); const SeatPose &p = FitPose(q); g_ga.dict = f ? p.f : p.m; if (!LoadAnimDict(g_ga.dict.c_str())) { Log("seat: no %s", g_ga.dict.c_str()); GaEnd(false); return; }
+    GaScene(FitOrigin(a, q), FitTurn(a, q), g_ga.dict.c_str(), enter ? "ENTER" : p.base, !enter, enter ? 2.f : g_ga.direct ? 1000.f : 3.f, p.tilt); g_ga.step = enter ? GS_ENTER : GS_ON; if (!enter && !g_ga.look) g_ga.look = Now() + 500; g_ga.idle = Now() + 12000 + Rand(9000);
 }
 static void GaStart(int i) {
     const GAct &a = GACTS[i]; int me = Me(); g_ga = {}; g_ga.i = i; g_ga.from = Pos(me); g_ga.fromH = N<float>(N_GET_ENTITY_HEADING, me); g_ga.step = GS_ON; Vec3 floor = V3(a.x, a.y, a.fl + 1.f);
     N(N_SET_CURRENT_PED_WEAPON, me, Joaat("weapon_unarmed"), 1); Log("use: %c at %.2f %.2f %.2f", a.kind, a.x, a.y, a.z);
     switch (a.kind) {
     case 'C': case 'H': {
-        if (a.scr >= 0) BrWarm(); bool office = a.scr >= 0 || std::fabs(a.z - a.fl) > 0.47f; g_ga.pose = office ? Rand(4) : 4 + Rand(2); const SeatDict &d = SEAT_POSES[g_ga.pose]; const char *dict = IsFemale() ? d.f : d.m; if (!LoadAnimDict(dict)) { GaEnd(false); return; }
-        Vec3 o = GaOrigin(a, d), s = N<Vec3>(N_GET_ANIM_INITIAL_OFFSET_POSITION, dict, "ENTER", o.x, o.y, o.z, 0.f, 0.f, GaTurn(a.h), 0.f, 2), r = N<Vec3>(N_GET_ANIM_INITIAL_OFFSET_ROTATION, dict, "ENTER", o.x, o.y, o.z, 0.f, 0.f, GaTurn(a.h), 0.f, 2);
-        int chair = N<int>(N_GET_CLOSEST_OBJECT_OF_TYPE, a.x, a.y, a.z, 2.5f, a.m, 0, 0, 0); g_ga.direct = a.kind == 'H' || Dist2(g_ga.from, s) > 2.2f || !GaClear(V3(a.x, a.y, a.z + 0.45f), V3(s.x, s.y, a.z + 0.45f), chair) || !GaClear(V3(a.x, a.y, a.z + 0.2f), V3(s.x, s.y, a.fl + 0.45f), chair);
-        if (g_ga.direct) { GaSit(false); return; }
+        if (a.scr >= 0) BrWarm(); bool f = IsFemale(); if (!SeatFits(i, f)) { GaEnd(false); return; } g_ga.pose = Rand(std::min(3, SeatFits(i, f))); const short *q = SeatFit(i, f, g_ga.pose); const SeatPose &p = FitPose(q); g_ga.direct = a.kind == 'H' || !p.way || !(q[0] & 128); Vec3 s{}, r{};
+        if (!g_ga.direct) { const char *dict = f ? p.f : p.m; if (!LoadAnimDict(dict)) { GaEnd(false); return; } Vec3 o = FitOrigin(a, q); float h = FitTurn(a, q); s = N<Vec3>(N_GET_ANIM_INITIAL_OFFSET_POSITION, dict, "ENTER", o.x, o.y, o.z, 0.f, 0.f, h, 0.f, 2), r = N<Vec3>(N_GET_ANIM_INITIAL_OFFSET_ROTATION, dict, "ENTER", o.x, o.y, o.z, 0.f, 0.f, h, 0.f, 2);
+            int chair = N<int>(N_GET_CLOSEST_OBJECT_OF_TYPE, a.x, a.y, a.z, 2.5f, a.m, 0, 0, 0); g_ga.direct = Dist2(g_ga.from, s) > 2.2f || !GaClear(V3(a.x, a.y, a.z + 0.45f), V3(s.x, s.y, a.z + 0.45f), chair) || !GaClear(V3(a.x, a.y, a.z + 0.2f), V3(s.x, s.y, a.fl + 0.45f), chair); }
+        if (g_ga.direct) { GaFade(true); GaSit(false); Wait(120); GaFade(false); return; }      // no room to walk in: not through the table, then
         N(N_TASK_GO_STRAIGHT_TO_COORD, me, s.x, s.y, s.z, 1.f, 1800, r.z, 0.1f); g_ga.step = GS_WALK; g_ga.until = Now() + 1800; return; }
-    case 'L': N(N_TASK_START_SCENARIO_AT_POSITION, me, "PROP_HUMAN_SEAT_SUNLOUNGER", a.x, a.y, a.z, a.h, 0, 1, 1); return;
-    case 'I': N(N_TASK_START_SCENARIO_AT_POSITION, me, "PROP_HUMAN_SEAT_BENCH", a.x, a.y, a.z, a.h, 0, 1, 1); return;
+    case 'L': case 'I': GaFade(true); g_ga.direct = true; GaSit(false); Wait(120); GaFade(false); return;
     case 'Y': case 'B': {
         GaFade(true); const char *dict = IsFemale() ? "amb@world_human_sunbathe@female@back@base" : "amb@world_human_sunbathe@male@back@base"; LoadAnimDict(dict); N(N_SET_ENTITY_COLLISION, me, 0, 0);
         Vec3 h = ActAhead(V3(a.x, a.y, a.z), a.h, -g_bedAlong); GaPut(V3(h.x, h.y, a.z + g_bedUp), std::fmod(a.h + 180.f + g_bedTurn, 360.f), true);      // in this pose the head points where the ped faces
@@ -135,7 +133,7 @@ static void GaStart(int i) {
     case 'G': GaPut(V3(a.x, a.y, a.z + 1.f), a.h, true); GaPlay(IsFemale() ? "move_f@jogger" : "move_m@jogger", "run", -1, 1); return;
     case 'Q': { GaFade(true); N(N_SET_ENTITY_COLLISION, me, 0, 0); Vec3 b = ActAhead(V3(a.x, a.y, a.z + g_gymUp), a.h, g_gymFwd); GaPut(b, std::fmod(a.h + g_gymTurn, 360.f), true); GaPlay("amb@prop_human_seat_muscle_bench_press@idle_a", "idle_a", -1, 1); g_ga.prop = GaHold("prop_barbell_100kg", 28422); Wait(300); GaFade(false); return; }      // the scenarios are for the beach's musclemen only: their animations, then
     case 'R': N(N_SET_ENTITY_HEADING, me, a.h); GaPlay("amb@world_human_muscle_free_weights@male@barbell@base", "base", -1, 1); g_ga.prop = GaHold("prop_curl_bar_01", 28422); return;
-    case 'N': N(N_TASK_START_SCENARIO_AT_POSITION, me, "PROP_HUMAN_SEAT_BENCH", a.x, a.y, a.z, a.h, 0, 1, 1); GaCam(ActAhead(V3(a.x, a.y, a.fl + 0.95f), a.h, 0.4f), a.h + 60.f, 0.9f); return;
+    case 'N': g_ga.direct = true; GaSit(false); g_ga.look = -1; GaCam(ActAhead(V3(a.x, a.y, a.fl + 0.95f), a.h, 0.4f), a.h + 60.f, 0.9f); return;
     case 'E': { GaPut(floor, a.h, true); Vec3 e = V3(a.x, a.y, a.fl + 1.62f); e = ActAhead(e, a.h, 1.1f); ActCam(e, ActAhead(e, a.h, 100.f), 40.f); N(N_SET_ENTITY_VISIBLE, me, 0, 0); return; }
     case 'X': PoolGame(a); return;
     case 'J': {      // GTA Online's own scene: the glass stands on the counter, one drinks it and puts it back
@@ -189,6 +187,15 @@ static void KickTest() {
     for (auto &q : v) { ++near_; N(N_APPLY_FORCE_TO_ENTITY, q.first, 1, 2.5f, 1.5f, 1.f, 0.f, 0.f, 0.6f, 0, 0, 1, 1, 0, 1); } Wait(1200);
     std::map<std::string, int> c; for (auto &q : v) if (Exists(q.first) && Dist(Pos(q.first), q.second) > 0.05f) { ++moved; char k[24]; std::snprintf(k, sizeof k, "0x%08X", N<uint32_t>(N_GET_ENTITY_MODEL, q.first)); ++c[k]; } std::string t; for (auto &q : c) t += " " + q.first + "x" + std::to_string(q.second); Log("kick: %d objects, %d moved%s", near_, moved, t.c_str());
 }
+// the fireplaces: GTA Online's own flames, three along the logs, burning while somebody is near
+static void FiresTick() {
+    static struct { int i = -1, fx[3] = {}; } on[2]; static int next = 0; int now = Now(); if (now < next) return; next = now + 700; Vec3 p = Pos(Me());
+    for (auto &o : on) if (o.i >= 0 && Dist(p, V3(FIREPLACES[o.i][0], FIREPLACES[o.i][1], FIREPLACES[o.i][2])) > 45.f) { for (int &h : o.fx) if (h) { N(N_STOP_PARTICLE_FX_LOOPED, h, 0); h = 0; } o.i = -1; }
+    if (!MapPack()) return;
+    for (int i = 0; i < ISL_CNT(FIREPLACES); ++i) { const float *f = FIREPLACES[i]; if (Dist(p, V3(f[0], f[1], f[2])) > 35.f || on[0].i == i || on[1].i == i) continue;
+        N(N_REQUEST_NAMED_PTFX_ASSET, "scr_mp_house"); if (!NB(N<int>(N_HAS_NAMED_PTFX_ASSET_LOADED, "scr_mp_house"))) { next = now + 60; return; }
+        float a = f[3] / 57.2958f; for (auto &o : on) if (o.i < 0) { o.i = i; for (int k = 0; k < 3; ++k) { float d = (k - 1) * 0.3f, s = g_fireK * (k == 1 ? 1.f : 0.8f); N(N_USE_PARTICLE_FX_ASSET, "scr_mp_house"); o.fx[k] = N<int>(N_START_PARTICLE_FX_LOOPED_AT_COORD, "scr_mp_int_fireplace_sml", f[0] - std::sin(a) * d, f[1] + std::cos(a) * d, f[2] + g_fireUp, 0.f, 0.f, 0.f, s, 0, 0, 0, 0); } break; } }
+}
 // every frame; the prompts come last, when nothing else asks for the key
 static void ActivitiesTick() {
     int now = Now(), me = Me(); Vec3 mp = Pos(me);
@@ -204,19 +211,23 @@ static void ActivitiesTick() {
         }
         switch (a.kind) {
         case 'C': case 'H': {
-            static int tvSeen = 0, tvFor = -1; if (tvFor != g_ga.i) { tvFor = g_ga.i; Vec3 t = ActAhead(V3(a.x, a.y, a.z), a.h, 4.f); int tv = N<int>(N_GET_CLOSEST_OBJECT_OF_TYPE, t.x, t.y, t.z, 6.f, Joaat("ex_prop_ex_tv_flat_01"), 0, 0, 0); tvSeen = 0; if (Exists(tv)) { Vec3 q = Pos(tv); float dh = std::remainder(std::atan2(-(q.x - a.x), q.y - a.y) * 57.2958f - a.h, 360.f); tvSeen = std::fabs(dh) < 65.f; } }
+            static int tvSeen = 0, tvFor = -1; if (tvFor != g_ga.i) { tvFor = g_ga.i; Vec3 t = ActAhead(V3(a.x, a.y, a.z), a.h, 4.f); int tv = N<int>(N_GET_CLOSEST_OBJECT_OF_TYPE, t.x, t.y, t.z, 6.f, Joaat("ex_prop_ex_tv_flat_01"), 0, 0, 0); tvSeen = 0; if (Exists(tv)) { Vec3 q = Pos(tv); float dh = std::remainder(std::atan2(-(q.x - a.x), q.y - a.y) * 57.2958f - a.h, 360.f); tvSeen = std::fabs(dh) < 65.f; } if (SeatHasTv(a.x, a.y, a.z)) tvSeen = 1; }
             std::string h; if (a.scr >= 0) { h = "~INPUT_CONTEXT_SECONDARY~ use the computer.~n~"; if (JustPressed(52)) { ComputerOpen(a.scr); return; } }
             else if (tvSeen) { h = g_tvOn ? "~INPUT_CONTEXT_SECONDARY~ turn off the TV. ~INPUT_CELLPHONE_LEFT~ ~INPUT_CELLPHONE_RIGHT~ change channel.~n~" : "~INPUT_CONTEXT_SECONDARY~ turn on the TV.~n~"; if (JustPressed(52)) { if (g_tvOn) TvOff(); else TvOn(ActAhead(V3(a.x, a.y, a.z), a.h, 4.f)); g_ga.tv = 1; } if (g_tvOn && JustPressed(174)) TvChannel(g_tvChannel - 1); if (g_tvOn && JustPressed(175)) TvChannel(g_tvChannel + 1); }
-            Help(h + "~INPUT_JUMP~ change position.~n~~INPUT_CONTEXT~ stand up."); if (NB(N<int>(N_IS_DISABLED_CONTROL_JUST_PRESSED, 0, 22)) || JustPressed(22)) { g_ga.pose = (g_ga.pose + 1) % NSEATPOSE; GaSit(false); }
-            if (now > g_ga.idle) { static const char *I[] = {"IDLE_A", "IDLE_B", "IDLE_C"}; const SeatDict &d = SEAT_POSES[g_ga.pose]; if (g_ga.until != -1) { GaScene(GaOrigin(a, d), GaTurn(a.h), g_ga.dict.c_str(), I[Rand(3)], false, 2.f); g_ga.until = -1; } else if (GaSceneDone()) { g_ga.until = 0; GaSit(false); } }
-            if (e) { if (g_ga.direct) { GaFade(true); GaEnd(true); GaFade(false); } else { GaScene(GaOrigin(a, SEAT_POSES[g_ga.pose]), GaTurn(a.h), g_ga.dict.c_str(), "EXIT", false, 2.f); g_ga.step = GS_EXIT; g_ga.until = now + 6000; } }
+            Help(h + "~INPUT_JUMP~ change position.~n~~INPUT_CONTEXT~ stand up."); if (NB(N<int>(N_IS_DISABLED_CONTROL_JUST_PRESSED, 0, 22)) || JustPressed(22)) { bool d = g_ga.direct; g_ga.direct = false; ++g_ga.pose; GaSit(false); g_ga.direct = d || !FitPose(SeatFit(g_ga.i, IsFemale(), g_ga.pose)).way || !(SeatFit(g_ga.i, IsFemale(), g_ga.pose)[0] & 128); }
+            const short *q = SeatFit(g_ga.i, IsFemale(), g_ga.pose); const SeatPose &p = FitPose(q);
+            if (p.idles && now > g_ga.idle) {
+                static const char *I[] = {"IDLE_A", "IDLE_B", "IDLE_C"}; std::string d = g_ga.dict; if (p.idles == 'c') if (size_t at = d.rfind("@base"); at != std::string::npos) d = d.substr(0, at) + "@idle_a";      // the chairs' idles are in a dictionary of their own
+                if (g_ga.until != -1) { if (LoadAnimDict(d.c_str())) GaScene(FitOrigin(a, q), FitTurn(a, q), d.c_str(), I[Rand(3)], false, 2.f); g_ga.until = -1; } else if (GaSceneDone()) { bool dd = g_ga.direct; g_ga.direct = false; g_ga.until = 0; GaSit(false); g_ga.direct = dd; }
+            }
+            if (e) { if (g_ga.direct) { GaFade(true); GaEnd(true); GaFade(false); } else { GaScene(FitOrigin(a, q), FitTurn(a, q), g_ga.dict.c_str(), "EXIT", false, 2.f); g_ga.step = GS_EXIT; g_ga.until = now + 6000; } }
             break; }
         case 'N': PianoTick(); if (JustPressed(51) || NB(N<int>(N_IS_DISABLED_CONTROL_JUST_PRESSED, 0, 51))) GaEnd(false); break;
         case 'E': TelescopeTick(a); if (JustPressed(51)) { ActCamEnd(); GaEnd(true); } break;
         case 'X': if (!PoolGameTick()) GaEnd(true); break;
         default:
             Help(a.kind == 'S' ? "~INPUT_CONTEXT~ get out of the shower." : a.kind == 'G' || a.kind == 'Q' || a.kind == 'R' ? "~INPUT_CONTEXT~ stop." : "~INPUT_CONTEXT~ get up.");
-            if (e) { bool fade = a.kind != 'L' && a.kind != 'I' && a.kind != 'R'; bool wet = g_ga.wet; if (fade) GaFade(true); if (wet) GaClean(); GaEnd(fade); if (fade) GaFade(false); if (wet) Notify("You are clean."); }
+            if (e) { bool fade = a.kind != 'R'; bool wet = g_ga.wet; if (fade) GaFade(true); if (wet) GaClean(); GaEnd(fade); if (fade) GaFade(false); if (wet) Notify("You are clean."); }
         }
         return;
     }
@@ -225,23 +236,48 @@ static void ActivitiesTick() {
     int best = -1; float bd = 9.f; Vec3 f = ActAhead(V3(0, 0, 0), N<float>(N_GET_ENTITY_HEADING, me), 0.35f);
     for (int i : near_) { const GAct &a = GACTS[i]; float d = Dist2(mp, V3(a.x, a.y, 0)); if (d > GaRange(a.kind)) continue; d = Dist2(V3(mp.x + f.x, mp.y + f.y, 0), V3(a.x, a.y, 0)); if (d < bd) { bd = d; best = i; } }
     if (best < 0) return; const GAct &a = GACTS[best]; static int seen = -1, seenAt = 0; static bool ok = false;
-    if (seen != best || now > seenAt) { seen = best; seenAt = now + 700; ok = GaThere(a); for (auto &p : g_islPeds) if (Exists(p.ped) && Dist2(Pos(p.ped), V3(a.x, a.y, 0)) < .55f) ok = false; }
+    if (seen != best || now > seenAt) { seen = best; seenAt = now + 700; ok = GaThere(a); if (ok && shv_worldGetAllPeds) { static int all[1024]; int n = shv_worldGetAllPeds(all, 1024), me = Me(); for (int k = 0; k < n && ok; ++k) if (all[k] != me && !Dead(all[k])) { Vec3 q = Pos(all[k]); if (std::fabs(q.z - a.z) < 1.5f && Dist2(q, V3(a.x, a.y, 0)) < .55f) ok = false; } } }
     if (!ok) return; Help(std::string("Press ~INPUT_CONTEXT~ to ") + GaPrompt(a.kind) + "."); g_helpFrame = -9; if (JustPressed(51)) GaStart(best);
 }
 // `gaprobe`: what the seats' numbers come from: pelvis and feet of every pose over its origin
 static void GaProbe() {
     int me = Me(); Vec3 p = Pos(me); N(N_FREEZE_ENTITY_POSITION, me, 0);
     auto bones = [&](const char *n, const Vec3 &o, float h) { float c = std::cos(-h / 57.2958f), s = std::sin(-h / 57.2958f); std::string t; for (int b : {11816, 14201, 52301, 31086}) { Vec3 q = N<Vec3>(N_GET_PED_BONE_COORDS, me, b, 0.f, 0.f, 0.f); float x = q.x - o.x, y = q.y - o.y; char k[64]; std::snprintf(k, sizeof k, " (%.2f %.2f %.2f)", x * c - y * s, x * s + y * c, q.z - o.z); t += k; } Log("probe %s: pelvis feet head%s", n, t.c_str()); };
-    for (auto &d : SEAT_POSES) { const char *n = IsFemale() ? d.f : d.m; if (!LoadAnimDict(n)) { Log("probe: no %s", n); continue; } GaScene(V3(p.x, p.y, p.z), 0.f, n, "BASE", true, 1000.f); Wait(700); bones(n, p, 0); Vec3 s = N<Vec3>(N_GET_ANIM_INITIAL_OFFSET_POSITION, n, "ENTER", 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 2), r = N<Vec3>(N_GET_ANIM_INITIAL_OFFSET_ROTATION, n, "ENTER", 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 2); Log("  enter from %.2f %.2f %.2f h %.0f", s.x, s.y, s.z, r.z); }
     for (const char *n : {"PROP_HUMAN_SEAT_BENCH", "PROP_HUMAN_SEAT_CHAIR_MP_PLAYER", "PROP_HUMAN_SEAT_CHAIR_DRINK_BEER", "PROP_HUMAN_SEAT_BAR", "PROP_HUMAN_SEAT_SUNLOUNGER", "PROP_HUMAN_SEAT_MUSCLE_BENCH_PRESS", "WORLD_HUMAN_SUNBATHE", "WORLD_HUMAN_SUNBATHE_BACK"}) { N(N_CLEAR_PED_TASKS_IMMEDIATELY, me); N(N_SET_ENTITY_COORDS_NO_OFFSET, me, p.x, p.y, p.z, 0, 0, 0); N(N_SET_ENTITY_HEADING, me, 0.f); Wait(400); N(N_TASK_START_SCENARIO_AT_POSITION, me, n, p.x, p.y, p.z, 0.f, 0, 1, 1); Wait(2600); bones(n, p, 0); }
     for (const char *n : {"ANIM@AMB@YACHT@JACUZZI@SEATED@MALE@VARIATION_01@", "ANIM@AMB@YACHT@JACUZZI@SEATED@FEMALE@VARIATION_01@"}) { if (!LoadAnimDict(n)) { Log("probe: no %s", n); continue; } GaScene(p, 0.f, n, "BASE", true, 1000.f); Wait(700); bones(n, p, 0); }
     N(N_CLEAR_PED_TASKS_IMMEDIATELY, me); N(N_SET_ENTITY_COORDS_NO_OFFSET, me, p.x, p.y, p.z, 0, 0, 0);
     const char *W = "anim@mp_ferris_wheel"; if (LoadAnimDict(W)) for (const char *c : {"enter_player_one", "enter_player_two", "idle_a_player_one", "exit_player_one"}) for (float t : {0.f, 1.f}) { Vec3 s = N<Vec3>(N_GET_ANIM_INITIAL_OFFSET_POSITION, W, c, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, t, 2), r = N<Vec3>(N_GET_ANIM_INITIAL_OFFSET_ROTATION, W, c, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, t, 2); Log("probe %s at %.0f: %.2f %.2f %.2f h %.0f", c, t, s.x, s.y, s.z, r.z); }
 }
+// `gabones [dict clip]`: every bone of a seated body over its scene's origin, in the origin's own frame, all along each clip (scripts/seatfit.py reads them)
+static void GaBones(const std::vector<std::string> &w) {
+    static const int B[] = {11816, 24816, 24818, 39317, 31086, 45509, 61163, 18905, 4170, 40269, 28252, 57005, 58870, 58271, 63931, 14201, 2108, 51826, 36864, 52301, 20781}; bool f = IsFemale(); const char *g = f ? "female" : "male"; std::vector<std::pair<std::string, std::string>> v;
+    if (w.size() > 2) v.push_back({w[1], w[2]}); else {
+        for (auto &d : SEAT_POSES) if (d.way) for (const char *c : {"ENTER", "BASE", "IDLE_A", "IDLE_B", "IDLE_C", "EXIT"}) v.push_back({f ? d.f : d.m, c});
+        for (const char *k : {"generic", "left_elbow_on_knee", "elbows_on_knees", "right_foot_out", "legs_crossed", "proper", "recline_b", "arms_folded"}) for (const char *c : {"base", "idle_a", "idle_b", "idle_c"}) { std::string b = c[0] == 'b' ? "base" : "idle_a"; for (const char *n : {"amb@prop_human_seat_chair@", "amb@prop_human_seat_chair_mp@", "amb@prop_human_seat_bench@"}) v.push_back({std::string(n) + g + "@" + k + "@" + b, c}); }
+        for (const char *k : {"hands_on_bar", "elbows_on_bar", "left_elbow_on_bar_right_hand_on_leg", "right_elbow_on_bar", "left_elbow_on_bar", "legs_crossed"}) for (const char *n : {"amb@prop_human_seat_bar@", "amb@prop_human_seat_bar_mp@"}) v.push_back({std::string(n) + g + "@" + k + "@base", "base"});
+        for (const char *c : {"enter", "base", "computer_enter", "computer_idle", "computer_exit", "exit"}) v.push_back({std::string("anim@amb@office@boss@") + g + "@", c}), v.push_back({std::string("anim@amb@clubhouse@boss@") + g + "@", c});
+        for (const char *k : {"a", "b", "c", "d", "e"}) for (const char *c : {"enter", "base", "idle_a", "exit"}) v.push_back({std::string("anim@amb@office@laptops@") + g + "@var_" + k + "@base@", c});
+        for (const char *k : {"amb@prop_human_seat_computer@", "amb@world_human_picnic@", "amb@prop_human_seat_sunlounger@"}) v.push_back({std::string(k) + g + "@base", "base"}); v.push_back({std::string("amb@world_human_sunbathe@") + g + "@back@base", "base"}); v.push_back({std::string("anim@amb@yacht@jacuzzi@seated@") + g + "@variation_01@", "base"});
+        v.push_back({"timetable@ron@ig_3_couch", "base"}); v.push_back({"timetable@ron@ig_5_p3", "ig_5_p3_base"}); v.push_back({"timetable@reunited@ig_10", "base_jimmy"}); v.push_back({"timetable@reunited@ig_10", "base_amanda"}); v.push_back({"timetable@jimmy@mics3_ig_15@", "mics3_15_base_jimmy"}); v.push_back({"timetable@jimmy@mics3_ig_15@", "mics3_15_base_tracy"}); v.push_back({"switch@michael@sitting", "idle"}); v.push_back({"safe@michael@ig_3", "base_michael"}); }
+    int me = Me(); Vec3 p = Pos(me); p.z += 30.f; int n = 0; N(N_FREEZE_ENTITY_POSITION, me, 0); N(N_SET_ENTITY_COLLISION, me, 0, 0);
+    for (auto &q : v) {
+        if (!NB(N<int>(0x2DA49C3B79856961ULL, q.first.c_str())) || !LoadAnimDict(q.first.c_str())) continue; float len = N<float>(0xFEDDF04D62B8D790ULL, q.first.c_str(), q.second.c_str()); if (len < 0.05f) continue; ++n;
+        GaScene(p, 0.f, q.first.c_str(), q.second.c_str(), false, 1000.f); N(0xB6C49F8A5E295A5DULL, g_ga.scene, 0.f); int K = q.second[0] == 'b' || q.second[0] == 'B' ? 3 : 9;
+        for (int k = 0; k < K; ++k) { float ph = k / (K - 1.f) * 0.98f; N(0x734292F4F0ABF6D0ULL, g_ga.scene, ph); Wait(k ? 60 : 160); std::string t; for (int b : B) { Vec3 c = N<Vec3>(N_GET_PED_BONE_COORDS, me, b, 0.f, 0.f, 0.f); char o[48]; std::snprintf(o, sizeof o, " %.3f,%.3f,%.3f", c.x - p.x, c.y - p.y, c.z - p.z); t += o; } Log("BONES %s %08X %s %s %.2f %.2f%s", g, N<uint32_t>(N_GET_ENTITY_MODEL, me), q.first.c_str(), q.second.c_str(), len, ph, t.c_str()); }
+    }
+    N(N_CLEAR_PED_TASKS_IMMEDIATELY, me); N(N_SET_ENTITY_COLLISION, me, 1, 1); N(N_SET_ENTITY_COORDS_NO_OFFSET, me, p.x, p.y, p.z - 30.f, 0, 0, 0); Log("BONES done %d clips", n);
+}
 // `gause <kind> [n]`: go to the n-th nearest of that kind and use it (tests)
 static void GaUse(char k, int n) {
     if (g_ga.i >= 0) GaEnd(true); Vec3 mp = Pos(Me()); std::vector<std::pair<float, int>> v; for (int i = 0; i < ISL_CNT(GACTS); ++i) if (GACTS[i].kind == k || (k == 'P' && GACTS[i].scr >= 0)) v.push_back({Dist(mp, V3(GACTS[i].x, GACTS[i].y, GACTS[i].z)), i}); std::sort(v.begin(), v.end()); if (n >= (int)v.size()) { Log("gause: none"); return; }
     const GAct &a = GACTS[v[n].second]; Vec3 s = ActAhead(V3(a.x, a.y, a.fl + 1.f), a.h, GaSeat(a.kind) || a.kind == 'H' || a.kind == 'L' ? .6f : 0.f); N(N_SET_ENTITY_COORDS_NO_OFFSET, Me(), s.x, s.y, s.z, 0, 0, 0); Wait(400); Log("gause: %c %d there: %d", a.kind, v[n].second, Exists(N<int>(N_GET_CLOSEST_OBJECT_OF_TYPE, a.x, a.y, a.z, 3.f, a.m, 0, 0, 0))); GaStart(v[n].second);
+}
+// `gafit <n> <k> [side]`: on the nearest seat of the n-th nearest different model, in its k-th pose, seen from the front at an angle (tests)
+static void GaFitShow(int n, int k, float side) {
+    if (g_ga.i >= 0) GaEnd(false); int me = Me(); static Vec3 from{}; static bool set = false; if (n == 0 || !set) { from = Pos(me); set = true; } std::vector<std::pair<float, int>> v; for (int i = 0; i < ISL_CNT(GACTS); ++i) if (SeatFits(i, IsFemale()) && std::fabs(GACTS[i].z - from.z) < 6.f) v.push_back({Dist(from, V3(GACTS[i].x, GACTS[i].y, GACTS[i].z)), i});
+    std::sort(v.begin(), v.end()); std::set<unsigned> had; int act = -1, c = 0; for (auto &q : v) if (had.insert(GACTS[q.second].m * 2 + (GACTS[q.second].scr >= 0)).second && c++ == n) { act = q.second; break; } if (act < 0) { Log("gafit: none"); return; }
+    const GAct &a = GACTS[act]; const short *q = SeatFit(act, IsFemale(), k); N(N_FREEZE_ENTITY_POSITION, me, 0); N(N_SET_ENTITY_COORDS_NO_OFFSET, me, a.x, a.y, a.fl + 1.f, 0, 0, 0); g_ga = {}; g_ga.i = act; g_ga.pose = k; g_ga.direct = true; g_ga.look = -1; g_ga.from = from; GaSit(false); GaCam(V3(a.x, a.y, a.z + 0.25f), a.h + side, 0.75f, 48.f);
+    Log("gafit %d: act %d %c 0x%08X pose %d of %d: %s", n, act, a.kind, a.m, k % SeatFits(act, IsFemale()), SeatFits(act, IsFemale()), FitPose(q).m);
 }
 #include "Billiards.inc"
 #include "Computer.inc"

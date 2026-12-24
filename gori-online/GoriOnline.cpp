@@ -35,6 +35,8 @@
 #include "island_data.h"
 #include "island_life.h"
 #include "acts_data.h"
+#include "seatfit.h"      // IslandBuilder scripts/seatfit.py
+#include "fires_data.h"
 #include "mhc_data.h"
 #include "mhc_hide.h"
 #include "dc_data.h"
@@ -4263,7 +4265,7 @@ static void PlazaTick() {
     N(N_SET_MODEL_AS_NO_LONGER_NEEDED, m);
     if (!ped) return;
     N(N_SET_PED_RANDOM_COMPONENT_VARIATION, ped, 0);
-    if (kind < 4) N(N_TASK_START_SCENARIO_AT_POSITION, ped, "PROP_HUMAN_SEAT_BENCH", x, y, z + 0.5f, h, 0, 1, 1);
+    if (kind < 4 && SeatPed(ped, x, y, z + 0.4f, 0.7f)) {} else if (kind < 4) N(N_TASK_START_SCENARIO_AT_POSITION, ped, "PROP_HUMAN_SEAT_BENCH", x, y, z + 0.5f, h, 0, 1, 1);
     else if (kind < 7) N(N_TASK_WANDER_IN_AREA, ped, PLAZA_CENTER[0], PLAZA_CENTER[1], PLAZA_CENTER[2], 90.f, 4.f, 6.f);
     else N(N_TASK_START_SCENARIO_IN_PLACE, ped, IDLE[Rand((int)(sizeof IDLE / sizeof *IDLE))], 0, 1);
     g_plazaPeds.push_back(ped);
@@ -4301,7 +4303,7 @@ static bool DeskTick(int pi, const float *at, const char *what, void (*open)(int
     Help(std::string("Press ~INPUT_CONTEXT~ to use ") + what + ".");
     if (JustPressed(51)) {
         // GTA Online's office desk: sit in the chair facing the monitors
-        N(N_TASK_START_SCENARIO_AT_POSITION, me, "PROP_HUMAN_SEAT_COMPUTER", pc.x, pc.y, pc.z + 0.5f, at[3], 0, 1, 1);
+        if (!SeatPed(me, pc.x, pc.y, pc.z + 0.5f, 0.9f)) N(N_TASK_START_SCENARIO_AT_POSITION, me, "PROP_HUMAN_SEAT_COMPUTER", pc.x, pc.y, pc.z + 0.5f, at[3], 0, 1, 1);
         g_secSeat = 1; g_secSince = Now();
     }
     return true;
@@ -5288,12 +5290,14 @@ static void CommandTick() {
         else if (a[0] == "tp") Teleport(F(1), F(2), F(3), F(4));
         else if (a[0] == "islinfo") IslandLifeInfo();
         else if (a[0] == "gaprobe") GaProbe();
+        else if (a[0] == "gabones") GaBones(a);
+        else if (a[0] == "gafit" && a.size() > 2) GaFitShow((int)F(1), (int)F(2), a.size() > 3 ? F(3) : 0.f);
         else if (a[0] == "gacheck") GaCheck();
         else if (a[0] == "poolgap") PoolGap();
         else if (a[0] == "kick") KickTest();
         else if (a[0] == "seattest") SeatTest();
         else if (a[0] == "gatune" && a.size() > 2) {      // live numbers: gatune <what> <value>
-            if (a[1] == "fwd") g_gaFwd = F(2); else if (a[1] == "up") g_gaUp = F(2); else if (a[1] == "bathup") g_bathUp = F(2); else if (a[1] == "bathfwd") g_bathFwd = F(2); else if (a[1] == "bathturn") g_bathTurn = F(2);
+            if (a[1] == "fireup") g_fireUp = F(2); else if (a[1] == "firek") g_fireK = F(2); else if (a[1] == "bathup") g_bathUp = F(2); else if (a[1] == "bathfwd") g_bathFwd = F(2); else if (a[1] == "bathturn") g_bathTurn = F(2);
             else if (a[1] == "smoke") { g_smokeK = F(2); if (a.size() > 3) g_smokeUp = F(3); LavaFxStop(); g_lavaFxT = 0; } else if (a[1] == "gymup") g_gymUp = F(2); else if (a[1] == "gymfwd") g_gymFwd = F(2); else if (a[1] == "gymturn") g_gymTurn = F(2);
             else if (a[1] == "bedup") g_bedUp = F(2); else if (a[1] == "bedalong") g_bedAlong = F(2); else if (a[1] == "sit" && a.size() > 3) g_sitUp[(int)F(2) % 7] = F(3);
         }
@@ -6830,7 +6834,7 @@ static void ScriptMain() {
         BizAppTick();
         TrafficTick();
         if (fm) { KnowayTick(); Events(); }
-        if (fm || GaBusy()) ActivitiesTick();   // last: its prompts give way to everybody else's
+        FiresTick(); if (fm || GaBusy()) ActivitiesTick();   // last: its prompts give way to everybody else's
         ComputerTick();
         Progress();
         ControlsTick();

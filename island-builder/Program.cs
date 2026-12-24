@@ -12,6 +12,7 @@ if (args[0] == "entlist") return Verify.EntList(args[1]);   // entlist <rpf>
 if (args[0] == "zfight") return ZFight.Run(args[1], args.Skip(2).ToArray());   // zfight <preview dir> [name=regex] [holes=0] [top=60]: flickering surfaces and holes on the island
 if (args[0] == "grass") return Build.GrassCheck(args[1]);   // grass <rpf>: the instance lists
 if (args[0] == "towers") return Build.TowerTest(args[1]);
+if (args[0] == "toxml") return Explore.LooseXml(args[1], args.Skip(2).ToArray());   // toxml <outDir> <file.ydr|.ytd>... : loose files as XML with their textures
 if (args[0] == "maps") return Verify.Maps(args[1], args.Length > 2 ? args[2] : ".");   // maps <rpf> [regex]
 if (args[0] == "pad") return Verify.Pad(args[1], args[2], int.Parse(args[3]));   // pad <in.rpf> <out.rpf> <MB>
 if (args[0] == "sizes") return Verify.Sizes(args[1]);   // sizes <dlc.rpf>: resource sizes and memory pages

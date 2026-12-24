@@ -6,6 +6,8 @@
 
 enum { AM_WARDROBE = 480 };
 static const char *const ACT_PROMPT[] = {"sit down", "sit down", "sleep", "use the wardrobe", "take a shower", "have a drink", "view the heist planning board"};
+static int SeatAt(float x, float y, float z, float r);      // Activities.inc
+static bool SeatHasTv(float x, float y, float z) { for (int i = 0; i < NNEW_APT_ACTS; ++i) { const NewAptAct &a = NEW_APT_ACTS[i]; if (a.kind == 'T' && std::fabs(a.x - x) < 0.8f && std::fabs(a.y - y) < 0.8f && std::fabs(a.z - z) < 0.7f) return true; } return false; }
 static int ActKindIndex(char k) { return k == 'T' ? 0 : k == 'C' ? 1 : k == 'B' ? 2 : k == 'W' ? 3 : k == 'S' ? 4 : k == 'D' ? 5 : 6; }
 static float ActRange(char k) { return k == 'B' ? 1.9f : k == 'S' ? 1.3f : k == 'T' || k == 'C' ? 0.85f : 1.2f; }
 
@@ -469,6 +471,7 @@ static bool AptActsTick(Vec3 mp, bool onFoot) {
     int best = -1; float bd = 99.f;
     for (int i = 0; i < NNEW_APT_ACTS; ++i) {
         const NewAptAct &a = NEW_APT_ACTS[i];
+        if ((a.kind == 'T' || a.kind == 'C') && SeatAt(a.x, a.y, a.z, 0.8f) >= 0) continue;      // Activities.inc knows how to sit there without going through it
         if (std::strcmp(a.id, id) || std::fabs(mp.z - 1.0f - (a.z - (a.kind == 'B' ? 0.62f : a.kind == 'T' || a.kind == 'C' ? 0.5f : 0.f))) > 1.4f) continue;
         float d = Dist2(mp, V3(a.x, a.y, a.z));
         if (d < ActRange(a.kind) && d < bd) { bd = d; best = i; }

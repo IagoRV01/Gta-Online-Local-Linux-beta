@@ -81,6 +81,17 @@ static class Explore
     }
 
     // Export matching files (by file name) to CodeWalker XML (+ dds) for study
+    public static int LooseXml(string outDir, string[] files)
+    {
+        Directory.CreateDirectory(outDir);
+        foreach (var f in files)
+        {
+            var data = File.ReadAllBytes(f); var e = RpfFile.CreateResourceFileEntry(ref data, 0); e.Name = Path.GetFileName(f); e.NameLower = e.Name.ToLowerInvariant(); data = ResourceBuilder.Decompress(data); string t = Path.Combine(outDir, e.Name + "_files"); Directory.CreateDirectory(t); string x;
+            if (f.EndsWith(".ydr")) { var y = new YdrFile(); y.Load(data, e); x = YdrXml.GetXml(y, t); } else { var y = new YtdFile(); y.Load(data, e); x = YtdXml.GetXml(y, t); }
+            File.WriteAllText(Path.Combine(outDir, e.Name + ".xml"), x); Console.WriteLine($"{e.Name}: {x.Length >> 10} KB");
+        }
+        return 0;
+    }
     public static void ToXml(string gtaDir, string rpfRel, string outDir, string[] names)
     {
         Directory.CreateDirectory(outDir);

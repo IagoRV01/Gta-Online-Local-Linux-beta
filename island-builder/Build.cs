@@ -595,6 +595,7 @@ static partial class Build
         }
         Console.WriteLine($"t interiors {sw.ElapsedMilliseconds}");
         WriteG21(Path.GetDirectoryName(Path.GetFullPath(json)), files);
+        WriteFireplaces(Path.GetDirectoryName(Path.GetFullPath(json)), outDir, files);
         WriteTowers(Path.GetDirectoryName(Path.GetFullPath(json)), files, sizes);   // the towers cut under our flats (Towers.cs)
         WriteHW27(Path.GetDirectoryName(Path.GetFullPath(json)), files);   // the Hawick block's ground without the site and its hoarding (HW27.cs)   // the block's west strip back, trimmed (G21.cs)   // Rockstar interiors under our names (RockstarClones.cs)
         if (Environment.GetEnvironmentVariable("ISLA_TESTENT") == "1")   // debugging: a few entities next to Michael's house

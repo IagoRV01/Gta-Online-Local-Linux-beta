@@ -659,26 +659,13 @@ static partial class Build
                     Leather = timber, Furn = Tex("nk_vw_pent_wenge_wood_01_ab", "nk_vw_pent_wenge_wood_01_n", "nk_vw_pent_wenge_wood_01_s"), Led = warm },
         };
     }
-    // a brick fireplace on the wall along x at y (dir = into the room), a log basket, a mantel
-    // the same on a wall along y at x (dir = into the room along x)
-    static void FireplaceY(AptKit k, int room, double x, double y, double dir)
+    // GTA Online's penthouse fireplace (Fireplace.cs) on a wall along y at x, looking into the room (+x), a brick pier closing its blind side
+    static void FireplaceY(AptKit k, int room, double x, double y)
     {
-        x += dir * 0.1;   // on the wall's finish
-        k.Blk(room, k.St.Accent, x, y - 1.0, 0, x + dir * 0.55, y + 1.0, k.H, true);
-        k.Blk(room, k.St.Dark, x + dir * 0.4, y - 0.5, 0.15, x + dir * 0.56, y + 0.5, 0.9, false);
-        k.Blk(room, k.St.Furn, x + dir * 0.55, y - 1.1, 1.18, x + dir * 0.78, y + 1.1, 1.26, false);
-        k.Glow(room, new() { ["DiffuseSampler"] = "p_gold2" }, x + dir * 0.565, y - 0.35, x + dir * 0.565, y + 0.35, 0.2, 0.42, x + dir * 5, y);
-        k.F(room).Lights.Add(new Light { X = x + dir * 1.0, Y = y, Z = 0.4, DX = dir, DY = 0, DZ = 0.3, R = 255, G = 150, B = 70, Intensity = 6, Falloff = 4.5, Outer = 85 });
-        k.E("apa_mp_h_acc_candles_04", x + dir * 0.66, y - 0.7, 1.26, 0, room); k.E("apa_mp_h_acc_vase_06", x + dir * 0.66, y + 0.6, 1.26, 0, room);
-    }
-    static void Fireplace(AptKit k, int room, double x, double y, double dir)
-    {
-        k.Blk(room, k.St.Accent, x - 1.0, y, 0, x + 1.0, y + dir * 0.55, k.H, true);
-        k.Blk(room, k.St.Dark, x - 0.5, y + dir * 0.4, 0.15, x + 0.5, y + dir * 0.56, 0.9, false);
-        k.Blk(room, k.St.Furn, x - 1.1, y + dir * 0.55, 1.18, x + 1.1, y + dir * 0.75, 1.26, false);
-        k.Glow(room, new() { ["DiffuseSampler"] = "p_gold2" }, x - 0.35, y + dir * 0.565, x + 0.35, y + dir * 0.565, 0.2, 0.42, x, y + dir * 5);
-        k.F(room).Lights.Add(new Light { X = x, Y = y + dir * 1.0, Z = 0.4, DX = 0, DY = dir, DZ = 0.3, R = 255, G = 150, B = 70, Intensity = 6, Falloff = 4.5, Outer = 85 });
-        k.E("apa_mp_h_acc_candles_04", x - 0.7, y + dir * 0.66, 1.26, 0, room); k.E("ex_mp_h_acc_vase_flowers_03", x + 0.6, y + dir * 0.66, 1.26, 0, room);
+        x += .1;   // on the wall's finish
+        foreach (var p in FirePieces(x, y, 0, 0, true)) k.E(p.arch, p.x, p.y, p.z, 0, room);
+        k.Blk(room, k.St.Accent, x, y - 1.95, 0, x + .74, y - 1.285, k.H, true);
+        k.M.Box(x, y - 1.29, 0, x + 1.3, y + 1.28, .67, M_CONCRETE, room); k.M.Box(x, y - 1.29, .67, x + .32, y + 1.28, k.H, M_CONCRETE, room); k.M.Box(x, y - 1.29, 1.5, x + 1.2, y + 1.28, 2.4, M_CONCRETE, room);
     }
 
     // ================================================================ Coastal Villa (the big house on the Paleto coast)
@@ -821,11 +808,11 @@ static partial class Build
         k.E("prop_coathook_01", 1.38, -2.4, 1.6, 270, HAL);   // (the plant stood in the doorway: the hall is too small for it)
         k.Down(HAL, -1.2, -3.6, 1.2, -0.4, 1.6);
         // living: the fireplace on the west wall, the sofa facing it, armchairs, a rug, windows
-        FireplaceY(k, LIV, -7, 3.5, 1);
-        k.E("hei_heist_stn_sofa3seat_02", -3.6, 3.5, 0, 270, LIV);   // facing the fire (west)
-        k.E("apa_mp_h_tab_coffee_05", -5.0, 3.5, 0, 90, LIV);
+        FireplaceY(k, LIV, -7, 3.5);
+        k.E("hei_heist_stn_sofa3seat_02", -2.9, 3.5, 0, 270, LIV);   // facing the fire (west)
+        k.E("apa_mp_h_tab_coffee_05", -4.25, 3.5, 0, 90, LIV);
         k.E("apa_mp_h_stn_chairarm_23", -5.4, 6.0, 0, 20, LIV); k.E("apa_mp_h_stn_chairarm_23", -5.4, 1.0, 0, 160, LIV);
-        k.E("hei_heist_acc_rugwooll_02", -4.3, 3.5, 0.005, 0, LIV);   // clear of the hearth
+        k.E("hei_heist_acc_rugwooll_02", -3.7, 3.5, 0.005, 0, LIV);   // clear of the hearth
         k.E("apa_mp_h_lit_floorlamp_17", -4.4, 6.5, 0, 0, LIV); k.E("dnxprops_furniture_bookshelflarge01_a", -2.35, 6.65, 0, 0, LIV);
         k.E("apa_mp_h_str_sideboardm_03", -3.0, 0.3, 0, 180, LIV); k.E("apa_mp_h_acc_artwallm_02", -3.0, 0.12, 1.85, 180, LIV);   // along the hall's wall
         k.E("apa_mp_h_lit_lamptable_17", -3.9, 0.45, 1.0, 180, LIV); k.E("ex_mp_h_acc_box_trinket_01", -2.2, 0.45, 1.0, 170, LIV);
