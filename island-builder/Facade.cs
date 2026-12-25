@@ -37,8 +37,13 @@ static partial class Build
         TopR(md, "stucco", tex, u0 - d, v0, u0, v1, z, 2, CM, down); TopR(md, "stucco", tex, u1, v0, u1 + d, v1, z, 2, CM, down);
     }
     // a band d deep round the box from z0 to z1 (slab edges, fascias, copings)
-    static void Band(Model md, Dictionary<string, string> tex, double u0, double v0, double u1, double v1, double d, double z0, double z1, double tw, string sides = "SNEW")
+    static void Band(Model md, Dictionary<string, string> tex, double u0, double v0, double u1, double v1, double d, double z0, double z1, double tw, string sides = "SNEW", bool parapet = false)
     {
+        if (parapet)   // seen from the roof too: its inner faces
+        {
+            var p = md.Get("stucco", tex); double mu = (u0 + u1) / 2, mv = (v0 + v1) / 2;
+            foreach (char s in sides) { var (a, b, c, e) = s switch { 'S' => (u0, v0, u1, v0), 'N' => (u0, v1, u1, v1), 'W' => (u0, v0, u0, v1), _ => (u1, v0, u1, v1) }; WallF(p, a, b, c, e, z0, z1, tw, mu, mv, CM); }
+        }
         Box4(md, tex, u0 - d, v0 - d, u1 + d, v1 + d, z0, z1, tw, Math.Max(0.5, z1 - z0), z0, CM, sides);
         Ring(md, tex, u0, v0, u1, v1, d, z1, false); Ring(md, tex, u0, v0, u1, v1, d, z0, true);
     }
@@ -131,6 +136,9 @@ static partial class Build
         var front = P((a0 + a1) / 2, faceAt + (faceAt - back));
         var (b0, b1) = (P(a0, back), P(a1, back));
         WallF(md.Get("stucco", dark), b0.Item1, b0.Item2, b1.Item1, b1.Item2, zf, zf + h, 3, front.Item1, front.Item2, CM);
+        // no gap under the floor's edge (the street slopes along the mouth) nor between the ceiling and the stone over it
+        var (e0, e1) = (P(a0, faceAt), P(a1, faceAt)); WallF(pc, e0.Item1, e0.Item2, e1.Item1, e1.Item2, zf - 0.8, zf, 3, front.Item1, front.Item2, CM);
+        var (h0, h1) = (P(a0, faceAt + inw * 0.05), P(a1, faceAt + inw * 0.05)); WallF(pc, h0.Item1, h0.Item2, h1.Item1, h1.Item2, zf + h - 0.02, zf + h + 0.5, 3, front.Item1, front.Item2, CM);
         // the shutter: Rockstar's slatted shutter (dt1_17's atlas), 0.2 m inside the frame
         var shut = md.Get("stucco", Tex("dt1_17_panels_doors_mlw", "dt1_17_panels_doors_mlw_n", "dt1_17_panels_doors_mlw_s"));
         double sb = back - inw * 0.02, sh = h - 0.4;

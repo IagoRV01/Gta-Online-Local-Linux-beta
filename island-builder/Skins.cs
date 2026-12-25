@@ -108,6 +108,7 @@ static partial class Build
                 if (Lobby(f)) { k.Path(k.M, "metald", run, z, zt); for (double q = z + .3; q < zt - .2; q += .55) FaceBox(k, "brass", s, u0, v0, u1, v1, Math.Min(At(0), At(L)), Math.Max(At(0), At(L)), .02, .3, q, q + .1); continue; }
                 k.Path(k.M, "metalg", run, z, z + .95); k.Rooms("office", run, z + .95, zt - z - .95, 3); FaceBox(k, "metalw", s, u0, v0, u1, v1, Math.Min(At(0), At(L)), Math.Max(At(0), At(L)), 0, .16, z + .85, z + .97);
             }
+            if (z0 + n * fh < z1 - .01) k.Path(k.M, "metald", FaceRun(s, u0, v0, u1, v1, 0, L), z0 + n * fh, z1);   // what is left over the last whole storey
             for (int f0 = 0; f0 < n; f0 += 4)   // fins: one module off on alternate stacks, so the wall does not read as a grid
             {
                 double za = z0 + f0 * fh + .1, zb = Math.Min(z0 + (f0 + 4) * fh - .1, z1); if (own != null) for (int f = f0; f < Math.Min(n, f0 + 4); f++) if (own(z0 + f * fh)) { za = double.NaN; break; } if (double.IsNaN(za)) continue;

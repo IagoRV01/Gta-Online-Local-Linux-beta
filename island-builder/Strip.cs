@@ -18,15 +18,16 @@ static class MhcStrip
     static readonly string[] SiteProps = { "prop_barier_conc", "prop_fnclink", "prop_fnc_omesh", "prop_roadcone", "prop_barrier_work", "prop_metal_plates", "prop_pipes",
         "prop_cementmixer", "prop_woodpile", "prop_cons_", "prop_cablespool", "prop_worklight", "prop_towercrane", "prop_ind_light_03", "prop_weeddry", "prop_weeddead",
         "prop_conc_blocks", "prop_portacabin", "prop_skip_", "prop_generator", "prop_sandbag", "prop_rub_", "prop_conslift", "prop_shuttering", "prop_ind_light",
-        "dt1_21_b1_dx", "dt1_21_cloth", "dt1_21_scaf" };
+        "prop_wall_light_01a", "prop_wall_light_02a", "dt1_21_b1_dx", "dt1_21_cloth", "dt1_21_scaf" };
 
-    static (double u, double v) UV(double x, double y)
+    internal static (double u, double v) UV(double x, double y)
     {
         double r = Build.MHC_H * Math.PI / 180, c = Math.Cos(r), s = Math.Sin(r), dx = x - Build.MHC_X, dy = y - Build.MHC_Y;
         return (dx * c + dy * s, -dx * s + dy * c);
     }
 
-    static bool Sink(string name, uint hash, Vector3 p)
+    internal static bool RoadProp(string n) => RoadSiteProps.Contains(n) || SiteProps.Any(n.StartsWith);
+    internal static bool Sink(string name, uint hash, Vector3 p)
     {
         if (Keep.Contains(hash)) return false;
         if (OldGround.Contains(hash)) return true;

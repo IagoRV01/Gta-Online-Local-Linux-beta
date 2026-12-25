@@ -38,7 +38,6 @@
 #include "seatfit.h"      // IslandBuilder scripts/seatfit.py
 #include "fires_data.h"
 #include "mhc_data.h"
-#include "mhc_hide.h"
 #include "dc_data.h"
 #include "plaza_data.h"
 #include "hawick_data.h"   // Hawick Gardens (IslandBuilder Hawick.cs)
@@ -5228,18 +5227,6 @@ static void Progress() {
 #include "Knoway.inc"
 
 // Isla Neon's map is part of the game's own map tiles (IslandBuilder MapVec.cs, tools_mapvec.py)
-// ---------------------------------------------------------------- Mile High Club: the finished tower replaces the construction site
-static void MhcInit() {
-    if (!MapPack()) return;   // the construction site stays as the game has it
-    int n = 0;
-    N(N_CREATE_MODEL_HIDE, -218.8f, -1074.f, 26.6f, 250.f, 2711941752u, 1);   // dt1_21_detail: the site's torn netting and weeds, left in front of the lobby
-    for (const MhcHide &h : MHC_HIDE) {
-        uint32_t m = h.name ? Joaat(h.name) : h.hash;
-        N(N_CREATE_MODEL_HIDE, h.x, h.y, h.z, 2.5f, m, 1);
-        n++;
-    }
-    Log("mile high club: %d construction models hidden", n);
-}
 // ---------------------------------------------------------------- Test commands (GoriOnline.cmd next to the .asi, one command per line)
 static int g_lastCmd = 0;
 static void ApplyOnlineMap(bool force);
@@ -6646,7 +6633,6 @@ static void CommandTick() {
             N(N_SET_FOCUS_POS_AND_VEL, F(1), F(2), F(3), 0.f, 0.f, 0.f);
         }
         else if (a[0] == "camoff") { N(N_RENDER_SCRIPT_CAMS, 0, 0, 0, 1, 0, 0); N(N_CLEAR_FOCUS); }
-        else if (a[0] == "mhchide") MhcInit();
         else if (a[0] == "freeze") N(N_FREEZE_ENTITY_POSITION, Me(), (int)F(1));
         else if (a[0] == "god") { N(N_SET_ENTITY_INVINCIBLE, Me(), 1); }
         else if (a[0] == "wanted0") N(N_CLEAR_PLAYER_WANTED_LEVEL, Player());
@@ -6725,7 +6711,6 @@ static bool CameraClient() {
 static void CameraWorldMain() {
     while (!NB(N<int>(N_IS_PLAYER_PLAYING, Player()))) Wait(500);
     Log("Gori Online: camera client, the world only");
-    MhcInit();
     N(N_REQUEST_IPL, "islaneon");
     int mpMapAt = Now() + 25000;
     for (;;) {
@@ -6751,7 +6736,6 @@ static void ScriptMain() {
     BuildCatalog();
     WebApplyOnlinePrices();
     TrafficInit();
-    MhcInit();
     N(N_REQUEST_IPL, "islaneon");
     Log("island map DLC: %s (islaneon_villa %s, islaneon_ter_3_3_land %s)", NB(N<int>(N_IS_MODEL_IN_CDIMAGE, Joaat("islaneon_villa"))) ? "LOADED" : "NOT LOADED",
         NB(N<int>(N_IS_MODEL_VALID, Joaat("islaneon_villa"))) ? "valid" : "invalid", NB(N<int>(N_IS_MODEL_IN_CDIMAGE, Joaat("islaneon_ter_3_3_land"))) ? "ok" : "missing");

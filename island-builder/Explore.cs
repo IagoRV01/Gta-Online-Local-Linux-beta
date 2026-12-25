@@ -159,6 +159,23 @@ static class Explore
         }
     }
 
+    // many files into one archive (nested ones included), with the archive read only once
+    public static void PutMany(string rpfPath, List<(string dir, string name, byte[] data)> files)
+    {
+        var top = new RpfFile(rpfPath, Path.GetFileName(rpfPath)); top.ScanStructure(null, e => Console.WriteLine("rpf error: " + e)); if (top.Encryption != RpfEncryption.OPEN) RpfFile.SetEncryptionType(top, RpfEncryption.OPEN);
+        foreach (var (inner, name, data) in files)
+        {
+            var rpf = top; RpfDirectoryEntry dir = rpf.Root;
+            foreach (var part in inner.Split('/', StringSplitOptions.RemoveEmptyEntries))
+                if (part.ToLowerInvariant().EndsWith(".rpf"))
+                {
+                    rpf = rpf.Children.First(c => c.Path.EndsWith(part, StringComparison.OrdinalIgnoreCase) && c.Path.ToLowerInvariant().Contains(dir.Path.ToLowerInvariant())); dir = rpf.Root; if (rpf.Encryption != RpfEncryption.OPEN) RpfFile.SetEncryptionType(rpf, RpfEncryption.OPEN);
+                }
+                else dir = dir.Directories.First(d => d.NameLower == part.ToLowerInvariant());
+            RpfFile.CreateFile(dir, name, data, true);
+        }
+    }
+
     // Find textures by name in all ytds of the given rpfs and export them as DDS (keeps the biggest copy)
     public static void FindTextures(string gtaDir, string namesFile, string outDir, string[] rpfs)
     {

@@ -15,6 +15,7 @@ It holds only what we wrote. Whatever comes out of Rockstar's files is left out,
 | `templates/` | shader blocks and vertex layouts of the game's own models: **nothing builds without them** | export the drawables named in `tools_extract_templates.py` to XML with CodeWalker into `study/`, run it |
 | `rockstar/` | Rockstar's interiors that our buildings reuse | see the head of `RockstarClones.cs` (`xml`, `rawcopy`) |
 | `plaza_grid.json` | ground heights of the Mile High Club block | `tools_plaza_grid.py`; without it the plaza is skipped |
+| `plaza_site.json`, `hawick_outline.json` | exact outline of what the streets leave uncovered at both blocks, with their heights | `scripts/site_outline.py mhc|hg <zone dump>` (see "City blocks") |
 | `hawick_ground.json`, `hawick_site.json` | ground heights of Hawick Gardens | no script yet; without them Hawick is skipped |
 | `textures/isn_villa_film.dds` | the film in the mansion's cinema | `scripts/villa_film.py` |
 
@@ -74,7 +75,8 @@ The front of a model is its **-y**: at yaw 0 it looks south, at yaw t to (sin t,
 | `InteriorCheck.cs` | The interior checker (`ISLA_CHECK=<regex>` with `preview`; `ISLA_INT=1` leaves the island out) |
 | `Build.cs` | Converts it all to game files and packs it |
 | `Verify.cs` | Checks on a finished pack |
-| `Strip.cs`, `HawickStrip.cs` | Removing the game's construction sites from the modded archives |
+| `SiteClean.cs`, `FarCut.cs`, `Strip.cs`, `HawickStrip.cs`, `LodStrip.cs` | Removing the game's construction sites from the modded archives |
+| `PlazaGround.cs`, `HawickGround.cs`, `G21.cs`, `HW27.cs` | Ground of the two city blocks; the game's own pieces kept there |
 
 ## Rules the game taught us (all of them closed the game or hid something)
 
@@ -115,6 +117,24 @@ The front of a model is its **-y**: at yaw 0 it looks south, at yaw t to (sin t,
   site. `IslandBuilder "$G" lodlights all` lists them, `... lodlights all apply` removes them from the mods copies of `update.rpf`, `x64e.rpf` and
   `mpheist/dlc.rpf` (a `.bak-<date>-lod` is kept). **Run it again after a GTA update or whenever those archives are copied fresh.**
 - To look at Rockstar's own values (on the BC-250, needs the game's files): `lamps`, `emis <regex> <rpf>`, `ynd <regex> <rpf>`.
+
+## City blocks: Mile High Club and Hawick Gardens (2026-12-25)
+
+Both stand where the game has a building site. Taking that out by hand, model by model, left girders, vanishing buildings and holes for months. How it works now:
+
+- **The game has the site many times over.** Two map sets: A, the plain maps (while loading, and always with the Online map off), and B, `hei_*` (Online). Several archives carry
+  a copy of each map and the last one loaded wins: `patchday27ng` over `patchday2ng`, `patchday1ng`, `x64i`; `mpheist` and `update.rpf` for `hei_*`. Every fix goes into all of them.
+- **`scripts/siteclean.sh list|apply`** (`SiteClean.cs`) does that over copies of the archives in `debug/gta2` (8 s, may be run again: it then finds 0). It sinks the site 1000 m
+  (never deletes: parents count their children), empties its collision, its **occluders** (invisible boxes of the removed buildings: they made ours vanish and come back while walking),
+  its far lights, and cuts the site out of the merged far models (`FarCut.cs`), which come back at a distance when their children are gone.
+- **`scripts/rpfpatch.py`** takes the result to the game as only the changed 64 KB blocks (21 MB, not 14 GB), keeps a `.bak-<tag>` and checks sha256. After a game update: copy the new
+  archives, siteclean, patch again.
+- **The ground** is one polygon per block, exactly what the streets leave uncovered (`scripts/site_outline.py` from a zone dump), with the sidewalk's own height along the edge
+  (`PlazaGround.cs`, `HawickGround.cs`). A skirt and a flange go on under the sidewalk, so a slit shows stone and not the void.
+- **Check without the game:** `sh scripts/zonedump.sh z1`, then `python scripts/holes.py mhc|hg debug/z1/mhc|hg 6` (15 s each, both map sets: holes, backs of faces, places to fall
+  through, invisible walls, occluders, leftovers) and `python scripts/holeshot.py ...` for pictures, magenta = void. South of the Mile High Club, past `v < -155`, the checker sees void: that street
+  (`sc1_00e`) is in an archive that is not in the dump.
+- **Trap:** `Polys()` in `Land.cs` used to leave out pieces under 0.05 m2, triangles too: every cut edge, on the island as well, had slits. It keeps everything now.
 
 ## Life on the island (2026-12-24)
 

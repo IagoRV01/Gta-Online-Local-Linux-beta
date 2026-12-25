@@ -14,14 +14,29 @@ static partial class Build
     public const double G21_CUT_U = -28.0;
     static readonly (string name, double x, double y, double z, string txd, float lod)[] G21 =
     {
-        ("dt1_21_ground1", -134.02, -981.65, 27.0, "dt1_21_bld", 300), ("dt1_21_ground1_decals", -134.02, -981.65, 27.0, "dt1_21_bld", 200),
-        ("dt1_21_ground2", -175.27, -1075.27, 26.71, "dt1_21_bld", 300), ("dt1_21_ground2_decals", -175.27, -1075.27, 26.71, "dt1_21_bld", 200),
-        ("dt1_21_detail21", -134.02, -981.65, 27.0, "dt1_21_glue", 150),
+        ("dt1_21_ground1", -134.024, -981.649, 27.001, "dt1_21_bld", 3000), ("dt1_21_ground1_decals", -134.024, -981.649, 27.001, "dt1_21_bld", 200),
+        ("dt1_21_ground2", -175.267, -1075.265, 26.714, "dt1_21_bld", 3000), ("dt1_21_ground2_decals", -175.267, -1075.265, 26.714, "dt1_21_bld", 200),
+        ("dt1_21_detail21", -134.024, -981.649, 27.001, "dt1_21_glue", 300), ("dt1_21_detail", -218.794, -1074.004, 26.615, "dt1_21_glue", 300),   // (the last: the strip's railings; its other fifth was the site's netting)
     };
     // The texture dictionaries are the ones Rockstar's archetypes name (downtown_01_metadata_003_strm.ytyp): dt1_21_bld for the
     // four ground models, dt1_21_glue for the details (no file of that name: a slot gtxd.ymt makes, child of DowntownRD).
     // Until 2026-11-14 ground2 and its decals named "dt1_21_ground2", which does not exist: the tram line, the station
     // stairs and the bridge's underside drew whatever texture was bound last (the Los Santos seal of the model's own decal).
+
+    // the box and sphere of the triangles that are left, as the archetype's XML
+    static (string box, string sphere) KeptBox(XmlDocument doc)
+    {
+        var lo = new[] { 1e9, 1e9, 1e9 }; var hi = new[] { -1e9, -1e9, -1e9 };
+        foreach (XmlNode geo in doc.SelectNodes("//Geometries/Item"))
+        {
+            var vd = geo.SelectSingleNode("VertexBuffer/Data") ?? geo.SelectSingleNode("VertexBuffer/Data1"); var id = geo.SelectSingleNode("IndexBuffer/Data"); if (vd == null || id == null) continue;
+            var pos = vd.InnerText.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).Select(l => l.Split("   ")[0].Trim().Split(' ').Select(t => double.Parse(t, CultureInfo.InvariantCulture)).ToArray()).ToArray();
+            foreach (var i in id.InnerText.Split(new[] { ' ', '\n', '\r', '\t' }, StringSplitOptions.RemoveEmptyEntries).Select(int.Parse)) for (int k = 0; k < 3; k++) { lo[k] = Math.Min(lo[k], pos[i][k]); hi[k] = Math.Max(hi[k], pos[i][k]); }
+        }
+        string V(string n, Func<int, double> f) => FormattableString.Invariant($"   <{n} x=\"{f(0):0.####}\" y=\"{f(1):0.####}\" z=\"{f(2):0.####}\" />");
+        double r = Math.Sqrt(Enumerable.Range(0, 3).Sum(k => Math.Pow(hi[k] - lo[k], 2))) / 2;
+        return (V("bbMin", k => lo[k]) + V("bbMax", k => hi[k]), V("bsCentre", k => (lo[k] + hi[k]) / 2) + FormattableString.Invariant($"   <bsRadius value=\"{r:0.###}\" />"));
+    }
 
     static void WriteG21(string srcDir, List<(string name, byte[] data)> files)
     {
@@ -96,12 +111,10 @@ static partial class Build
             var data = XmlMeta.GetData(doc, MetaFormat.Ydr, Directory.Exists(tex) ? tex : dir);
             if (data == null || data.Length == 0) throw new Exception("g21: conversion failed " + g.name);
             files.Add((arch + ".ydr", data));
-            var bmin = doc.SelectSingleNode("Drawable/BoundingBoxMin"); var bmax = doc.SelectSingleNode("Drawable/BoundingBoxMax");
-            string A(XmlNode n, string k) => n.Attributes[k].Value;
+            var (box, sphere) = KeptBox(doc);
             PermanentArchetypeXml.Add(string.Join(Environment.NewLine, new[] {
                 "  <Item type=\"CBaseArchetypeDef\">", $"   <lodDist value=\"{F(g.lod)}\" />", "   <flags value=\"0\" />", "   <specialAttribute value=\"0\" />",
-                $"   <bbMin x=\"{A(bmin, "x")}\" y=\"{A(bmin, "y")}\" z=\"{A(bmin, "z")}\" />", $"   <bbMax x=\"{A(bmax, "x")}\" y=\"{A(bmax, "y")}\" z=\"{A(bmax, "z")}\" />",
-                "   <bsCentre x=\"0\" y=\"0\" z=\"0\" />", "   <bsRadius value=\"110\" />", "   <hdTextureDist value=\"150\" />",
+                box, sphere, "   <hdTextureDist value=\"150\" />",
                 $"   <name>{arch}</name>", $"   <textureDictionary>{g.txd}</textureDictionary>", "   <clipDictionary />", "   <drawableDictionary />",
                 "   <physicsDictionary />", "   <assetType>ASSET_TYPE_DRAWABLE</assetType>", $"   <assetName>{arch}</assetName>", "   <extensions />", "  </Item>" }));
             Ents.Add((arch, g.x, g.y, g.z, 0, g.lod));

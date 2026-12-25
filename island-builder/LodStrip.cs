@@ -13,7 +13,7 @@ static class LodStrip
         return (dx * c + dy * s, -dx * s + dy * c);
     }
     // which site a lamp belongs to; z is over sea level (both blocks' ground lies at 30 to 45 m)
-    static string Site(float x, float y, float z)
+    internal static string Site(float x, float y, float z)
     {
         if (z < -500) return null;
         var (u, v) = UV(x, y, Build.HG_X, Build.HG_Y, Build.HG_H);

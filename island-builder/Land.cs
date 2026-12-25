@@ -221,7 +221,8 @@ static partial class Build
     static Geometry LineG(IEnumerable<(double x, double y)> p, double w, bool round = true) => GF.CreateLineString(p.Select(q => new Coordinate(q.x, q.y)).ToArray()).Buffer(w / 2, 8, round ? NetTopologySuite.Operation.Buffer.EndCapStyle.Round : NetTopologySuite.Operation.Buffer.EndCapStyle.Flat);
     static Geometry Fillet(Geometry g, double r) => g.Buffer(r, 8).Buffer(-r, 8);        // rounds the inside corners (junction kerbs)
     static Geometry Round(Geometry g, double r) => g.Buffer(-r, 8).Buffer(r, 8);
-    static IEnumerable<Polygon> Polys(Geometry g) { for (int i = 0; i < g.NumGeometries; i++) { var q = g.GetGeometryN(i); if (q is Polygon p && p.Area > 0.05) yield return p; else if (q is GeometryCollection c && c != g) foreach (var z in Polys(c)) yield return z; } }
+    // every piece counts, however small: until 2026-12-25 those under 0.05 m2 were left out, triangles too, and each cut edge had slits down to the void
+    static IEnumerable<Polygon> Polys(Geometry g) { for (int i = 0; i < g.NumGeometries; i++) { var q = g.GetGeometryN(i); if (q is Polygon p && p.Area > 1e-6) yield return p; else if (q is GeometryCollection c && c != g) foreach (var z in Polys(c)) yield return z; } }
 
     static double GroundZ(double x, double y) { double z = RoadZ(x, y, out double d); return d < 5 ? z : SampleH(x, y); }
     static readonly Dictionary<(string, int, int), Model> AreaModels = new();

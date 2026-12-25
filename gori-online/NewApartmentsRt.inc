@@ -197,7 +197,7 @@ static void NaptFeedDynasty8(std::vector<int> &slots) {
 struct NaptHide { const char *id; const char *models[4]; };
 static const NaptHide NAPT_HIDE[] = {
     {"dt10", {"dt1_10_dt1_emissive_dt1_10b", "dt1_10_build1", "dt1_10_decal00", nullptr}},
-    {"dt12", {"dt1_12_dt1_emissive_dt1_12b", "dt1_12_dt1_emissive_dt1_12c", "dt1_12_build2", "dt1_12_carpark_ov5"}},
+    {"dt12", {"dt1_12_dt1_emissive_dt1_12b", "dt1_12_build2", "dt1_12_carpark_ov5", nullptr}},
     {"dt09", {"dt1_09_building_01", nullptr}},
     {"sm12", {"sm_13_emissive_emb", "sm_13_bld2", "sm_13_bld2_dtl", nullptr}},
     {"sm18", {"kt1_05_kt1_emissive_kt1_05", "hei_kt1_05_01", nullptr}},
@@ -224,7 +224,7 @@ static void NaptHideApply(const NaptHide *h, bool on) {
 }
 // our night models (IslandBuilder NightLights.cs, Kit.cs: lit windows, LED lines of the towers and Isla Neon): one script map,
 // islaneon_night, on from 19:00 to 06:59. Time archetypes only switch while streamed in, and model hides ran out (the
-// game keeps about 256 and the Mile High Club's site takes them all), so the island was lit in daylight (2026-12-22)
+// game keeps about 256 and the Mile High Club's site took them all until 2026-12-25: IslandBuilder siteclean does that in the archives now), so the island was lit in daylight (2026-12-22)
 static void NightModelsTick() {
     static int next = 0, shown = -1;
     if (Now() < next) return;

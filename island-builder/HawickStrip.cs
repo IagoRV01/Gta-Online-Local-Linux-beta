@@ -13,7 +13,7 @@ using System.Text.Json;
 
 static class HawickStrip
 {
-    static (double u, double v) UV(double x, double y)
+    internal static (double u, double v) UV(double x, double y)
     {
         double r = Build.HG_H * Math.PI / 180, c = Math.Cos(r), s = Math.Sin(r), dx = x - Build.HG_X, dy = y - Build.HG_Y;
         return (dx * c + dy * s, -dx * s + dy * c);
@@ -31,8 +31,10 @@ static class HawickStrip
         "prop_container", "prop_plywoodpile", "prop_const_fence", "prop_storagetank", "prop_barrier_wat" };
 
     static bool street, freeway;   // a street ymap (hw1_rd*): construction props round the block, loose props inside it; the freeway's: loose props inside it
+    internal static bool Sink(string name, uint hash, Vector3 p, bool st, bool fw) { street = st; freeway = fw; return Sink(name, hash, p); }
     static bool Sink(string name, uint hash, Vector3 p)
     {
+        if (name == "hw1_27_det_a_06") return true;   // comes back trimmed (HW27.cs)
         if (KeepHash.Contains(hash) || KeepNames.Contains(name) || KeepPrefix.Any(name.StartsWith)) return false;
         if (freeway) return name.StartsWith("prop_") && In(p.X, p.Y, -1);
         if (street) return (SiteProps.Any(name.StartsWith) && In(p.X, p.Y, 10))      // the streets' ymaps: the site's leftovers,

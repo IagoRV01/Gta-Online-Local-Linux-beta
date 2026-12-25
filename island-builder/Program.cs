@@ -133,6 +133,19 @@ switch (args[1])
     case "roadsink":  // roadsink <rpf> : sink the construction site's containers/cabins in the street ymaps, in place
         MhcStrip.RoadYmaps(gta, args[2]);
         break;
+    case "farcut":    // farcut list|apply <rpf>... : the building sites out of the merged far models
+        FarCut.Run(gta, args[2] == "apply", args.Skip(3).ToArray());
+        break;
+    case "archinfo":  // archinfo <regex> <rpf>... : archetypes by name: texture dictionary, lodDist, box
+        foreach (var rel in args.Skip(3)) foreach (var fe in Explore.AllEntriesDeep(Explore.OpenRpf(Path.Combine(gta, rel), rel)).OfType<CodeWalker.GameFiles.RpfFileEntry>().Where(e => e.NameLower.EndsWith(".ytyp")))
+            foreach (var a in CodeWalker.GameFiles.RpfFile.GetFile<CodeWalker.GameFiles.YtypFile>(fe)?.AllArchetypes ?? []) if (System.Text.RegularExpressions.Regex.IsMatch(a.Name ?? "", args[2])) Console.WriteLine($"{fe.NameLower} {a.Name} txd {a.TextureDict} {CodeWalker.GameFiles.JenkIndex.GetString(a.TextureDict.Hash)} lod {a.LodDist} box {a.BBMin} {a.BBMax}");
+        break;
+    case "siteclean": // siteclean list|apply <rpf>... : the two building sites out of every archive that has them (run in the project folder)
+        SiteClean.Run(gta, args[2] == "apply", Directory.GetCurrentDirectory(), args.Skip(3).ToArray());
+        break;
+    case "zonedump":  // zonedump <outDir> <x0,y0,x1,y1> <rpf>... : all that a piece of the map loads, for scripts/zone.py
+        ZoneDump.Run(gta, args[2], args[3].Split(',').Select(v => double.Parse(v, System.Globalization.CultureInfo.InvariantCulture)).ToArray(), args.Skip(4).ToArray());
+        break;
     case "propmesh":  // propmesh <names.txt> <out.bin> : positions of the game's own props' triangles, for Seats.cs
         PropMesh.Run(gta, args[2], args[3]);
         break;

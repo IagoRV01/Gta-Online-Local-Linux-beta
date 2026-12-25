@@ -39,7 +39,7 @@ static partial class Build
         Band(ext, gran, U0, V0, U1, V1, 0.35, 30.0, 31.2, 3);
         double AFH = (Z1 - 31.2) / 8;
         DataBlock(kd, U0, V0, U1, V1, 31.2, Z1, 8, "SNEW"); kd.Box("black", -.4, V0 - 1.05, zd + 4.4, 20.4, V0 - .05, zd + 9.8); RoofScape(kd, 4.4, -113.6, 39.6, -82.4, Z1 + 7.5, false, 13); kd.Done();
-        Band(ext, gran, U0, V0, U1, V1, 0.35, Z1, Z1 + 1.2, 3);
+        Band(ext, gran, U0, V0, U1, V1, 0.35, Z1, Z1 + 1.2, 3, "SNEW", true);
         TopR(ext, "stucco", roof, U0, V0, U1, V1, Z1 + 0.6, 8, CM);
         // rooftop plant rooms, like the tower's crown, with the same lit bands
         SkinR(ext, "stucco", dark, 4, -114, Z1 + 0.6, 40, -82, Z1 + 7.5, 7, 6, CM, true);
@@ -60,7 +60,7 @@ static partial class Build
         CollR(4, -114, Z1 + 0.6, 40, -82, Z1 + 7.5, M_CONCRETE, kT);
         // the data center's entrance (south street): glass doors at the sidewalk, a black reveal, the canopy and the sign
         FaceR(ext, FacDark(), 'S', U0, V0, U1, V1, 6.0, 14.0, zd + 3.3, 30.0, 7, 30.0 - Z0, Z0, CM);
-        FaceR(ext, Tex("nk_vw_pent_black_01_ab", "xj_iedlc_flatnormal_n", "nk_vw_pent_black_gloss_01_s"), 'S', U0, V0 + 0.1, U1, V1, 6.0, 14.0, Z0, zd + 3.3, 7, 4, Z0, CM);
+        FaceR(ext, Tex("nk_vw_pent_black_01_ab", "xj_iedlc_flatnormal_n", "nk_vw_pent_black_gloss_01_s"), 'S', U0, V0 + 0.1, U1, V1, 5.7, 14.3, Z0, zd + 3.3, 7, 4, Z0, CM);
         var door = ext.Get("fhglass", new() { ["DiffuseSampler"] = "isn_glass_office" });
         Rect(door, 6.5, V0 - 0.05, zd, 7, 0, 0, 0, 0, 3.0, 1, 1, 0, 0, 1, 1, CLit);
         BlockR(ext, "stucco", al, 6.3, V0 - 0.15, zd, 6.5, V0 + 0.05, zd + 3.15, 1, CM); BlockR(ext, "stucco", al, 13.5, V0 - 0.15, zd, 13.7, V0 + 0.05, zd + 3.15, 1, CM);

@@ -101,7 +101,7 @@ static partial class Build
         var al = FacAlu();
         Rect(ext.Get("fhglass", GlassTex()), -3.5, -47.55, gzS, 7, 0, 0, 0, 0, 3.0, 1, 1, 0, 0, 1, 1, CLit);
         FaceR(ext, FacDark(), 'S', -28, -47.5, 84.5, 47.5, -4.0, 4.0, gzS + 3.15, 33.0, 7, 33.0 - 26.4, 26.4, CM);
-        FaceR(ext, Tex("nk_vw_pent_black_01_ab", "xj_iedlc_flatnormal_n", "nk_vw_pent_black_gloss_01_s"), 'S', -28, -47.4, 84.5, 47.5, -4.0, 4.0, 26.4, gzS + 3.15, 7, 4, 26.4, CM);
+        FaceR(ext, Tex("nk_vw_pent_black_01_ab", "xj_iedlc_flatnormal_n", "nk_vw_pent_black_gloss_01_s"), 'S', -28, -47.4, 84.5, 47.5, -4.3, 4.3, 26.4, gzS + 3.15, 7, 4, 26.4, CM);
         BlockR(ext, "stucco", al, -3.7, -47.65, gzS, -3.5, -47.45, gzS + 3.15, 1, CM); BlockR(ext, "stucco", al, 3.5, -47.65, gzS, 3.7, -47.45, gzS + 3.15, 1, CM);
         BlockR(ext, "stucco", al, -3.7, -47.65, gzS + 3.0, 3.7, -47.45, gzS + 3.15, 1, CM); BlockR(ext, "stucco", al, -0.04, -47.62, gzS, 0.04, -47.48, gzS + 3.0, 1, CM);
         BlockR(ext, "stucco", gran, -8, -53.5, gzS + 4.2, 8, -47.5, gzS + 4.7, 4, CM, kT, M_CONCRETE);   // entrance canopy
@@ -120,12 +120,13 @@ static partial class Build
         // east office wing: curtain wall, a granite parapet
         var kb = FrameKit("mhc_body", 28, 3000, 320); OfficeBlock(kb, 28.5, -43, 84, 44.5, 48, 119, FH, "SNE", null, false);
         TopR(ext, "stucco", roof, 28.5, -43, 84, 44.5, 119, 8, CM);
-        Band(ext, gran, 28.5, -43, 84, 44.5, 0.3, 119, 120.4, 3, "SNE");
+        Band(ext, gran, 28.5, -43, 84, 44.5, 0.3, 119, 120.4, 3, "SNE", true);
         CollR(28.5, -43, 48, 84, 44.5, 119, M_CONCRETE, kT);
         CollR(-28, -47.5, 47.5, 84.5, 47.5, 48, M_CONCRETE, kT);                                        // podium roof
         // the tower: curtain wall, fins and slab bands, granite corners, roof with a helipad, lit crown
         bool Own(double z) => z > MHC_OFFICE_Z - 1.0 && z < MHC_OFFICE_Z + 4.0; CurtainBlock(ext, T0, V0, T1, V1, MHC_OFFICE_Z, MHC_OFFICE_Z + FH, FH, "SNEW");   // the office storey keeps its old glass
         OfficeBlock(kb, T0, V0, T1, V1, 48, 258, FH, "SNEW", Own); RoofScape(kb, 29, -42.5, 83.5, 44, 119, true, 11); RoofScape(kb, -17, -8.5, 19, 44, 276, false, 12); kb.Done();
+        TopR(ext, "stucco", FacDark(), T0, 47.4, T1, V1, 48, 8, CM, true);   // the tower's underside where it stands out over the north sidewalk
         // the office floor's outer glass keeps its collision (the office itself is an interior, MhcInteriors.cs)
         double oz0 = MHC_OFFICE_Z + 0.1, oz1 = MHC_OFFICE_Z + 4.6;
         CollR(T0, V0 - 0.05, oz0, T1, V0 + 0.05, oz1, M_CONCRETE, kT); CollR(T0, V1 - 0.05, oz0, T1, V1 + 0.05, oz1, M_CONCRETE, kT);
@@ -135,7 +136,7 @@ static partial class Build
         CollR(T0, V0, MHC_OFFICE_Z + 5.0, T1, V1, 258, M_CONCRETE, kT);
         // roof: helipad on the south half, the crown on the north half
         TopR(ext, "stucco", roof, T0, V0, T1, V1, 258, 8, CM);
-        Band(ext, gran, T0, V0, T1, V1, 0.35, 258, 259.6, 3);
+        Band(ext, gran, T0, V0, T1, V1, 0.35, 258, 259.6, 3, "SNEW", true);
         CollR(T0, V0, 257.6, T1, V1, 258, M_CONCRETE, kT);
         var hp = ext.Get("stucco", Tex("isn_mhc_helipad", "isn_flat_n"));
         Rect(hp, -13, -42, 258.03, 26, 0, 0, 0, 26, 0, 1, 1, 0, 0, 1, 1, CM);

@@ -28,8 +28,8 @@ static partial class Build
     static readonly int[] CH = { 235, 50, 0, 255 };
 
     static double[] HgGround; static double HgGu0, HgGv0, HgGst; static int HgGnu, HgGnv;
-    static readonly List<(double u, double v)> HgWall = new();
-    static double HgZ(double u, double v)
+    internal static double HgZ(double u, double v) => HgBlend(u, v, HgCap(u, v, HgBase(u, v)));   // (HawickGround.cs: meets the streets' own height at the outline)
+    static double HgBase(double u, double v)
     {
         if (HgGround == null) return 42;
         double i = Math.Clamp((u - HgGu0) / HgGst, 0, HgGnu - 1.001), j = Math.Clamp((v - HgGv0) / HgGst, 0, HgGnv - 1.001);
@@ -82,7 +82,7 @@ static partial class Build
             }
         return HG_RAMP[^1].v + HG_RAMP_GAP;
     }
-    static bool HgOverRamp(double u, double v, double m = 0) => v < HgRampV(u) + m;
+    internal static bool HgOverRamp(double u, double v, double m = 0) => v < HgRampV(u) + m;
     // the park's layout: what is paved (forecourt, promenade, paths, aprons, the driveway); the rest is lawn
     static readonly (double u, double v, double r) HG_FOUNTAIN = (-31, -21, 9);
     static bool HgPaved(double u, double v) => HgPavedRect(u, v) || Math.Pow(u - HG_FOUNTAIN.u, 2) + Math.Pow(v - HG_FOUNTAIN.v, 2) < HG_FOUNTAIN.r * HG_FOUNTAIN.r;
@@ -100,15 +100,18 @@ static partial class Build
         return false;
     }
 
-    static void BuildHawick(string dir)
+    internal static void HgLoadGround(string jp)
     {
-        var jp = Path.Combine(dir, "hawick_ground.json");
-        if (!File.Exists(jp)) { Console.WriteLine("hawick: no hawick_ground.json, skipped"); return; }
         var jg = JsonDocument.Parse(File.ReadAllText(jp)).RootElement;
         HgGu0 = jg.GetProperty("u0").GetDouble(); HgGv0 = jg.GetProperty("v0").GetDouble(); HgGst = jg.GetProperty("step").GetDouble();
         HgGnu = jg.GetProperty("nu").GetInt32(); HgGnv = jg.GetProperty("nv").GetInt32();
         HgGround = jg.GetProperty("z").EnumerateArray().Select(x => x.GetDouble()).ToArray();
-        foreach (var w in jg.GetProperty("wall").EnumerateArray()) HgWall.Add((w[0].GetDouble(), w[1].GetDouble()));
+    }
+    static void BuildHawick(string dir)
+    {
+        var jp = Path.Combine(dir, "hawick_ground.json");
+        if (!File.Exists(jp)) { Console.WriteLine("hawick: no hawick_ground.json, skipped"); return; }
+        HgLoadGround(jp);
         var sp = Path.Combine(dir, "hawick_site.json");
         if (File.Exists(sp))
         {
@@ -122,6 +125,7 @@ static partial class Build
                 for (int i = 0; i < l.Count; i++) if (double.IsNaN(l[i].z)) l[i] = (l[i].k, l[i].e, i > 0 ? l[i - 1].z : l.FirstOrDefault(q => !double.IsNaN(q.z)).z);
             Console.WriteLine($"hawick: site edges W {HgSW.Count} E {HgSE.Count} N {HgSN.Count}");
         }
+        if (!HgOutline(dir)) return;
         double ox = FrX, oy = FrY, oh = FrH;
         FrX = HG_X; FrY = HG_Y; FrH = HG_H;
         try
@@ -139,7 +143,7 @@ static partial class Build
     // ---------------------------------------------------------------- the ground
     static void HgGroundMesh()
     {
-        var md = new Model { Name = "islaneon_hg_ground", Txd = "islaneon_txd", OX = HG_X - WX, OY = HG_Y - WY, Lod = 700 };
+        var md = new Model { Name = "islaneon_hg_ground", Txd = "islaneon_txd", OX = HG_X - WX, OY = HG_Y - WY, Lod = 3000 };
         var pave = md.Get("stucco", Tex("isn_plaza_paving", "xj_iedlc_flatnormal_n", "xj_vdlcex1_granite01_s"));
         var grass = md.Get("stucco", Tex("im_grass13bdeep", "im_grass13bdeep_1a_n"));
         var coll = Colls.TryGetValue((93, 93), out var cc) ? cc : Colls[(93, 93)] = new Coll();
@@ -150,7 +154,7 @@ static partial class Build
         const double GU = 68, GV = 79;   // the grid covers the site's edges (they bulge past the old rectangle)
         for (double a = -GU; a < GU - 0.01; a += S) us.Add(Math.Round(a, 2));
         for (double a = -HG_V; a < GV - 0.01; a += S) vs.Add(Math.Round(a, 2));
-        us.Add(GU); vs.Add(GV);
+        us.Add(GU); vs.Add(GV); vs.Add(-78.4); vs.Add(-80.4);
         foreach (var a in new[] { -60.0, -48, 0, 58, -34, -28, -64, -6, SP_U0 - 4, SP_U1 + 4, TB_U0 - 4, TB_U1 + 4, TB_U1, 64, TB_U0, -28, TA_U0 }) if (Math.Abs(a) < GU) us.Add(a);
         foreach (var a in new[] { 24.0, 28, 72, 30, 40, -76, 26, -24, -18, SP_V0 - 4, SP_V1 + 4, TB_V0 - 4, TB_V1 + 4, -32.5, -26, -39, -33, -4, 2, 47, 57 }) if (a > -HG_V && a < GV) vs.Add(a);
         for (double a = HG_FOUNTAIN.u - HG_FOUNTAIN.r - 1; a <= HG_FOUNTAIN.u + HG_FOUNTAIN.r + 1; a += 0.5) us.Add(a);
@@ -162,59 +166,16 @@ static partial class Build
                 double u = ua[iu], u1 = ua[iu + 1], v = va[iv], v1 = va[iv + 1], cu = (u + u1) / 2, cv = (v + v1) / 2;
                 if (u1 - u < 0.05 || v1 - v < 0.05) continue;
                 if (HgBuilding(cu, cv, -0.5)) continue;   // the buildings stand on their own plinths
-                // a cell the site's edge crosses (or outside it): cut along the edge (and the ramp's wall), the sidewalk beyond
-                // stays the game's own
-                if (!(u >= Math.Max(HgEdgeW(v), HgEdgeW(v1)) && u1 <= Math.Min(HgEdgeE(v), HgEdgeE(v1)) && v1 <= Math.Min(HgEdgeN(u), HgEdgeN(u1))))
-                {
-                    double w0 = HgEdgeW(v), w1 = HgEdgeW(v1), q0 = HgEdgeE(v), q1 = HgEdgeE(v1), n0 = HgEdgeN(u), n1 = HgEdgeN(u1), r0 = HgRampV(u), r1 = HgRampV(u1);
-                    double uu = u, uu1 = u1, vv = v, vv1 = v1;
-                    var cuts = new List<Func<double, double, double>> {
-                        (pu, pv) => pu - (w0 + (w1 - w0) * (pv - vv) / (vv1 - vv)),
-                        (pu, pv) => (q0 + (q1 - q0) * (pv - vv) / (vv1 - vv)) - pu,
-                        (pu, pv) => (n0 + (n1 - n0) * (pu - uu) / (uu1 - uu)) - pv,
-                        (pu, pv) => pv - (r0 + (r1 - r0) * (pu - uu) / (uu1 - uu)),
-                        (pu, pv) => pv + HG_V };
-                    var poly = new List<(double u, double v)> { (u, v), (u1, v), (u1, v1), (u, v1) };
-                    foreach (var f in cuts)
-                    {
-                        var nxt = new List<(double u, double v)>();
-                        for (int k = 0; k < poly.Count; k++)
-                        {
-                            var a = poly[k]; var bq = poly[(k + 1) % poly.Count]; double fa = f(a.u, a.v), fb = f(bq.u, bq.v);
-                            if (fa >= 0) nxt.Add(a);
-                            if ((fa >= 0) != (fb >= 0)) { double t2 = fa / (fa - fb); nxt.Add((a.u + (bq.u - a.u) * t2, a.v + (bq.v - a.v) * t2)); }
-                        }
-                        poly = nxt; if (poly.Count < 3) break;
-                    }
-                    if (poly.Count < 3) continue;
-                    double area = 0; for (int k = 0; k < poly.Count; k++) { var a = poly[k]; var bq = poly[(k + 1) % poly.Count]; area += a.u * bq.v - bq.u * a.v; }
-                    if (Math.Abs(area) < 0.01) continue;
-                    double pcu = poly.Average(q => q.u), pcv = poly.Average(q => q.v);
-                    bool pv2 = HgPaved(pcu, pcv); var pp = pv2 ? pave : grass; double tt = pv2 ? 6.0 : 8.0;
-                    int vb = pp.Verts.Count, cb = coll.Vs.Count;
-                    foreach (var q in poly)
-                    {
-                        double qz = HgZ(q.u, q.v) + LIFT;
-                        pp.Verts.Add(Vx(q.u, q.v, qz, 0, 0, 1, q.u / tt, -q.v / tt, 1, 0, 0, CH));
-                        var w = MhcW(q.u, q.v); coll.Vs.Add((w.x, w.y, qz));
-                    }
-                    for (int k = 1; k + 1 < poly.Count; k++)
-                    {
-                        pp.Idx.AddRange(new[] { vb, vb + k, vb + k + 1 });
-                        coll.Tris.Add((cb, cb + k, cb + k + 1, pv2 ? M_CONCRETE : M_GRASS));
-                    }
-                    continue;
-                }
-                // the ramp: nothing south of its wall, and the cells it crosses cut along it
-                double e0 = HgRampV(u), e1 = HgRampV(u1);
-                if (v1 <= Math.Min(e0, e1) + 0.01) continue;
-                double vb0 = Math.Min(Math.Max(v, e0), v1), vb1 = Math.Min(Math.Max(v, e1), v1);
+                // a cell the site's outline crosses: cut along it (HawickGround.cs)
+                var cell = GF.ToGeometry(new NetTopologySuite.Geometries.Envelope(u, u1, v, v1));
+                if (!HgPrep.Contains(cell)) { if (HgPrep.Intersects(cell)) HgCutCell(cell, pave, grass, coll, LIFT); continue; }
+                double vb0 = v, vb1 = v;
                 // the rim of the fountain's round square: the cell is cut along the circle (paving inside, lawn outside); whole
                 // half-metre cells left it with saw teeth
                 double Fc(double pu, double pv) => Math.Sqrt(Math.Pow(pu - HG_FOUNTAIN.u, 2) + Math.Pow(pv - HG_FOUNTAIN.v, 2)) - HG_FOUNTAIN.r;
                 var quad = new[] { (u: u, v: v), (u: u1, v: v), (u: u1, v: v1), (u: u, v: v1) };
                 var fc = quad.Select(q => Fc(q.u, q.v)).ToArray();
-                if (vb0 <= v + 1e-6 && vb1 <= v + 1e-6 && fc.Any(x => x < 0) && fc.Any(x => x > 0) && !HgPavedRect(cu, cv))
+                if (fc.Any(x => x < 0) && fc.Any(x => x > 0) && !HgPavedRect(cu, cv))
                 {
                     foreach (int sign in new[] { -1, 1 })
                     {
@@ -254,99 +215,8 @@ static partial class Build
                 int m = paved ? M_CONCRETE : M_GRASS;
                 coll.Tris.Add((b, b + 1, b + 2, m)); coll.Tris.Add((b, b + 2, b + 3, m));
             }
-        // the site's edge: where our ground and the sidewalk beyond are not at one height (the east side's north half stands up
-        // to 2 m over its sidewalk), a granite face between them, seen from both sides; above knee height it collides
-        {
-            var edgeM = md.Get("stucco", FacGranite());
-            void Seg(double au, double av, double az, double bu, double bv, double bz)
-            {
-                double oa = HgZ(au, av) + LIFT, ob = HgZ(bu, bv) + LIFT;
-                if (Math.Abs(oa - az) < 0.12 && Math.Abs(ob - bz) < 0.12) return;
-                double lo0 = Math.Min(oa, az) - 0.05, hi0 = Math.Max(oa, az), lo1 = Math.Min(ob, bz) - 0.05, hi1 = Math.Max(ob, bz);
-                double du = bu - au, dv = bv - av, len = Math.Sqrt(du * du + dv * dv); if (len < 0.01) return;
-                double nx = dv / len, ny = -du / len;
-                Quad(edgeM, Vx(au, av, lo0, nx, ny, 0, 0, -lo0 / 2, du / len, dv / len, 0, CH), Vx(bu, bv, lo1, nx, ny, 0, len / 2, -lo1 / 2, du / len, dv / len, 0, CH),
-                            Vx(bu, bv, hi1, nx, ny, 0, len / 2, -hi1 / 2, du / len, dv / len, 0, CH), Vx(au, av, hi0, nx, ny, 0, 0, -hi0 / 2, du / len, dv / len, 0, CH));
-                Quad(edgeM, Vx(bu, bv, lo1, -nx, -ny, 0, 0, -lo1 / 2, -du / len, -dv / len, 0, CH), Vx(au, av, lo0, -nx, -ny, 0, len / 2, -lo0 / 2, -du / len, -dv / len, 0, CH),
-                            Vx(au, av, hi0, -nx, -ny, 0, len / 2, -hi0 / 2, -du / len, -dv / len, 0, CH), Vx(bu, bv, hi1, -nx, -ny, 0, 0, -hi1 / 2, -du / len, -dv / len, 0, CH));
-                if (Math.Max(hi0 - lo0, hi1 - lo1) > 0.5)
-                {
-                    int b = coll.Vs.Count;
-                    foreach (var (pu, pv, pz) in new[] { (au, av, lo0), (bu, bv, lo1), (bu, bv, hi1), (au, av, hi0) }) { var w = MhcW(pu, pv); coll.Vs.Add((w.x, w.y, pz)); }
-                    coll.Tris.Add((b, b + 1, b + 2, M_CONCRETE)); coll.Tris.Add((b, b + 2, b + 3, M_CONCRETE));
-                    coll.Tris.Add((b, b + 2, b + 1, M_CONCRETE)); coll.Tris.Add((b, b + 3, b + 2, M_CONCRETE));
-                }
-            }
-            double vNW = HgEdgeN(HgEdgeW(HG_V)), vNE = HgEdgeN(HgEdgeE(HG_V));
-            for (double v = -HG_V; v < vNW - 0.01; v += 1)
-            {
-                double v1 = Math.Min(v + 1, vNW);
-                if (HgOverRamp(HgEdgeW(v), v) || HgOverRamp(HgEdgeW(v1), v1)) continue;
-                Seg(HgEdgeW(v), v, HgEdge(HgSW, v, 0, true), HgEdgeW(v1), v1, HgEdge(HgSW, v1, 0, true));
-            }
-            for (double v = -HG_V; v < vNE - 0.01; v += 1)
-            {
-                double v1 = Math.Min(v + 1, vNE);
-                if (HgOverRamp(HgEdgeE(v), v) || HgOverRamp(HgEdgeE(v1), v1)) continue;
-                Seg(HgEdgeE(v1), v1, HgEdge(HgSE, v1, 0, true), HgEdgeE(v), v, HgEdge(HgSE, v, 0, true));
-            }
-            double uW = HgEdgeW(vNW), uE = HgEdgeE(vNE);
-            for (double u = uW; u < uE - 0.01; u += 1)
-            {
-                double u1 = Math.Min(u + 1, uE);
-                Seg(u1, HgEdgeN(u1), HgEdge(HgSN, u1, 0, true), u, HgEdgeN(u), HgEdge(HgSN, u, 0, true));
-            }
-        }
-        // kerbs where paving meets lawn: a low granite edge (visual only)
-        var kerb = FacGranite();
-        // the retaining wall where the block drops to the freeway: a concrete face down to the low side, a railing on top
-        var wallM = md.Get("stucco", FacGranite());   // stone cladding (plain concrete read as a flat grey slab from the freeway)
-        var alu = FacAlu();
-        var wallSet = HgWall.Select(w => (Math.Round(w.u), Math.Round(w.v))).ToHashSet();
-        foreach (var (wu, wv) in HgWall.OrderBy(w => w.u))
-        {
-            if (Math.Abs(wv + HG_V) > 1.5) continue;   // the south edge
-            if (HgRampV(wu + 1) > -HG_V - 0.2) continue;   // there the ramp's own wall stands, further in
-            double a0 = wu - 1, a1 = wu + 1, v = -HG_V + 0.05, top = HgZ(wu, -HG_V + 1) + LIFT;
-            Rect(wallM, a0, v, 32.5, a1 - a0, 0, 0, 0, 0, top - 32.5, 2, 2, 0, 0, -1, -1, CH);   // facing south (out)
-            BlockR(md, "stucco", alu, a0, v + 0.05, top + 1.0, a1, v + 0.12, top + 1.08, 1, CH);
-            BlockR(md, "stucco", alu, wu - 0.03, v + 0.05, top, wu + 0.03, v + 0.11, top + 1.0, 1, CH);
-            CollR(a0, v, top, a1, v + 0.15, top + 1.1, M_CONCRETE, (93, 94));
-        }
-        // the ramp's retaining wall: granite from the park down to the road, facing the ramp, a railing on top
-        for (double k0 = 0; k0 < HG_U - 0.01; k0 += 2)
-        {
-            double a0 = k0, a1 = Math.Min(k0 + 2, HG_U), e0 = HgRampV(a0), e1 = HgRampV(a1);
-            if (e1 < -HG_V - 0.2) continue;   // still south of the block: the south wall
-            if (e0 < -HG_V) { a0 += (-HG_V - e0) / (e1 - e0) * (a1 - a0); e0 = -HG_V; }
-            double t0 = HgZ(a0, e0) + LIFT, t1 = HgZ(a1, e1) + LIFT, bot = HG_RAMP_Z - 0.3;
-            var p = wallM;   // the face: a quad whose top follows the ground
-            double du = a1 - a0, dv = e1 - e0, len = Math.Sqrt(du * du + dv * dv), nx = dv / len, ny = -du / len;   // out, towards the road
-            int[] vc = CH;
-            Quad(p, Vx(a0, e0, bot, nx, ny, 0, a0 / 2, -bot / 2, du / len, dv / len, 0, vc), Vx(a1, e1, bot, nx, ny, 0, (a0 + len) / 2, -bot / 2, du / len, dv / len, 0, vc),
-                    Vx(a1, e1, t1, nx, ny, 0, (a0 + len) / 2, -t1 / 2, du / len, dv / len, 0, vc), Vx(a0, e0, t0, nx, ny, 0, a0 / 2, -t0 / 2, du / len, dv / len, 0, vc));
-            // its coping: a granite cap 0.35 m wide on top
-            double cx = -nx * 0.35, cy = -ny * 0.35;
-            Quad(p, Vx(a0, e0, t0 + 0.05, 0, 0, 1, a0 / 2, e0 / 2, 1, 0, 0, vc), Vx(a1, e1, t1 + 0.05, 0, 0, 1, a1 / 2, e1 / 2, 1, 0, 0, vc),
-                    Vx(a1 + cx, e1 + cy, t1 + 0.05, 0, 0, 1, a1 / 2, (e1 + cy) / 2, 1, 0, 0, vc), Vx(a0 + cx, e0 + cy, t0 + 0.05, 0, 0, 1, a0 / 2, (e0 + cy) / 2, 1, 0, 0, vc));
-            // the railing: a top rail and posts every 2 m, like the south wall's
-            var rail = md.Get("stucco", alu);
-            foreach (var (z0, z1) in new[] { (1.0, 1.08), (0.5, 0.56) })
-            {
-                double ox = -nx * 0.15, oy = -ny * 0.15;
-                Quad(rail, Vx(a0 + ox, e0 + oy, t0 + z0, nx, ny, 0, 0, 0, 1, 0, 0, vc), Vx(a1 + ox, e1 + oy, t1 + z0, nx, ny, 0, len, 0, 1, 0, 0, vc),
-                           Vx(a1 + ox, e1 + oy, t1 + z1, nx, ny, 0, len, 0.1, 1, 0, 0, vc), Vx(a0 + ox, e0 + oy, t0 + z1, nx, ny, 0, 0, 0.1, 1, 0, 0, vc));
-                Quad(rail, Vx(a1 + ox, e1 + oy, t1 + z0, -nx, -ny, 0, 0, 0, 1, 0, 0, vc), Vx(a0 + ox, e0 + oy, t0 + z0, -nx, -ny, 0, len, 0, 1, 0, 0, vc),
-                           Vx(a0 + ox, e0 + oy, t0 + z1, -nx, -ny, 0, len, 0.1, 1, 0, 0, vc), Vx(a1 + ox, e1 + oy, t1 + z1, -nx, -ny, 0, 0, 0.1, 1, 0, 0, vc));
-            }
-            BlockR(md, "stucco", alu, a0 - nx * 0.15 - 0.03, e0 - ny * 0.15 - 0.03, t0, a0 - nx * 0.15 + 0.03, e0 - ny * 0.15 + 0.03, t0 + 1.08, 1, CH);
-            // collision: the face, the cap, and the railing as a wall 1.1 m high
-            int b = coll.Vs.Count;
-            foreach (var (pu, pv, pz) in new[] { (a0, e0, bot), (a1, e1, bot), (a1, e1, t1 + 1.1), (a0, e0, t0 + 1.1) }) { var w = MhcW(pu, pv); coll.Vs.Add((w.x, w.y, pz)); }
-            coll.Tris.Add((b, b + 1, b + 2, M_CONCRETE)); coll.Tris.Add((b, b + 2, b + 3, M_CONCRETE));
-            coll.Tris.Add((b, b + 2, b + 1, M_CONCRETE)); coll.Tris.Add((b, b + 3, b + 2, M_CONCRETE));
-        }
-        Models.Add(md); var wo = MhcW(0, 0); Ents.Add((md.Name, wo.x, wo.y, 0, FrH, 700));
+        HgRim(md, coll, LIFT);
+        Models.Add(md); var wo = MhcW(0, 0); Ents.Add((md.Name, wo.x, wo.y, 0, FrH, 3000));
     }
 
     // ---------------------------------------------------------------- the towers
@@ -650,7 +520,7 @@ static partial class Build
     static readonly List<(double x, double y, double z)> HgSwim = new(), HgStroll = new();
     static void HgPavilion()
     {
-        var md = new Model { Name = "islaneon_hg_spa", Txd = "islaneon_txd", OX = HG_X - WX, OY = HG_Y - WY, Lod = 600 };
+        var md = new Model { Name = "islaneon_hg_spa", Txd = "islaneon_txd", OX = HG_X - WX, OY = HG_Y - WY, Lod = 3000 };
         var gran = FacGranite(); var alu = FacAlu(); var key = (93, 97);
         var trav = Tex("bh1_15_wmarbletile3", "bh1_15_wmarbletile3_n", "nk_vw_pent_marble_01_s");
         var wood = Tex("xj_vdlcex1_wood_mix01", "xj_vdlcex1_wood01_n", "xj_vdlcex1_wood_mix01_s");
@@ -809,7 +679,7 @@ static partial class Build
             PropR("prop_pot_plant_6a", pu, pv, z, 0);
         PropR("prop_towel_shelf_01", 36.5, 1.5, z, 270); PropR("prop_vend_water_01", 12.5, 23.2, z, 0); PropR("prop_life_ring_01", 33.8, 6.5, z + 1.2, 180);
         foreach (var (su, sv) in new[] { (0.0, 0.0), (20.0, 15.0), (40.0, 15.0), (20.0, -12.0) }) { var w = MhcW(su, sv); HgStroll.Add((w.x, w.y, z)); }
-        Models.Add(md); var wo = MhcW(0, 0); Ents.Add((md.Name, wo.x, wo.y, 0, FrH, 600));
+        Models.Add(md); var wo = MhcW(0, 0); Ents.Add((md.Name, wo.x, wo.y, 0, FrH, 3000));
     }
     const int M_GLASS_HG = 1;   // the pavilion's glass walls collide as concrete (GTA's glass materials shatter)
 
@@ -887,7 +757,7 @@ static partial class Build
     // stem with a small bowl, and GTA's little fountain on top for the spout
     static void HgFountain(double cu, double cv, double z)
     {
-        var md = new Model { Name = "islaneon_hg_fountain", Txd = "islaneon_txd", OX = HG_X - WX, OY = HG_Y - WY, Lod = 250 };
+        var md = new Model { Name = "islaneon_hg_fountain", Txd = "islaneon_txd", OX = HG_X - WX, OY = HG_Y - WY, Lod = 800 };
         var gran = md.Get("stucco", FacGranite()); var water = md.Get("poolwater");
         const int N = 32;
         (double u, double v) P(double r, int k) { double a = 2 * Math.PI * k / N; return (cu + r * Math.Cos(a), cv + r * Math.Sin(a)); }
@@ -902,6 +772,10 @@ static partial class Build
                 var b1 = Vx(u1, v1, z1, nx, ny, 0, t1, (z1 - z0) / 2, 0, 0, 1, CM); var b0 = Vx(u0, v0, z1, nx, ny, 0, t0, (z1 - z0) / 2, 0, 0, 1, CM);
                 if (outward) Quad(p, a0, a1, b1, b0); else Quad(p, a1, a0, b0, b1);
             }
+        }
+        void Under(Part p, double r0, double r1, double zz)   // a bowl's underside
+        {
+            for (int k = 0; k < N; k++) { var (a, b) = P(r0, k); var (c, d) = P(r0, k + 1); var (e, f) = P(r1, k + 1); var (g, h) = P(r1, k); Quad(p, Vx(a, b, zz, 0, 0, -1, a / 2, b / 2, 1, 0, 0, CM), Vx(c, d, zz, 0, 0, -1, c / 2, d / 2, 1, 0, 0, CM), Vx(e, f, zz, 0, 0, -1, e / 2, f / 2, 1, 0, 0, CM), Vx(g, h, zz, 0, 0, -1, g / 2, h / 2, 1, 0, 0, CM)); }
         }
         void Ring(Part p, double r0, double r1, double zz, int[] c)
         {
@@ -922,10 +796,10 @@ static partial class Build
         }
         // the pedestal, the wide bowl with its water, the stem, the small bowl
         Side(gran, 0.6, z + 0.05, z + 1.35, true);
-        Side(gran, 1.9, z + 1.35, z + 1.65, true); Ring(gran, 1.7, 1.9, z + 1.65, CM); Ring(gran, 0.6, 1.9, z + 1.35, CM);
+        Side(gran, 1.9, z + 1.35, z + 1.65, true); Ring(gran, 1.7, 1.9, z + 1.65, CM); Under(gran, 0.6, 1.9, z + 1.35);
         Ring(water, 0.3, 1.7, z + 1.58, CLit);
         Side(gran, 0.3, z + 1.35, z + 2.45, true);
-        Side(gran, 0.85, z + 2.45, z + 2.6, true); Ring(gran, 0.3, 0.85, z + 2.6, CM);
+        Under(gran, 0.3, 0.85, z + 2.45); Side(gran, 0.85, z + 2.45, z + 2.6, true); Ring(gran, 0.3, 0.85, z + 2.6, CM);
         PropR("prop_fountain1", cu, cv, z + 2.6, 0, 250);
         // collision: the rim (32 small boxes along it, none sticking out past the stone), the pedestal and the wide bowl
         var key = (93, 99);
@@ -936,7 +810,7 @@ static partial class Build
         }
         CollR(cu - 0.6, cv - 0.6, z, cu + 0.6, cv + 0.6, z + 1.35, M_CONCRETE, key);
         CollR(cu - 1.9, cv - 1.9, z + 1.35, cu + 1.9, cv + 1.9, z + 1.65, M_CONCRETE, key);
-        Models.Add(md); var wo = MhcW(0, 0); Ents.Add((md.Name, wo.x, wo.y, 0, FrH, 250));
+        Models.Add(md); var wo = MhcW(0, 0); Ents.Add((md.Name, wo.x, wo.y, 0, FrH, 800));
     }
 
     // out/hawick_data.h for Gori Online
